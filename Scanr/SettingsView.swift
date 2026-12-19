@@ -46,10 +46,10 @@ private struct InfoSettings: View {
                             .help("Öffnet die neueste Version auf GitHub im Browser")
                     }
                 }
-                Text("Menüleisten-App für den Fujitsu ScanSnap iX500 per USB, ohne ScanSnap Home.")
+                Text("Menüleisten-App für den Fujitsu ScanSnap iX500 (Dokumente) und den Canon CanoScan 9000F Mark II (Fotos vom Glas) per USB, ohne Hersteller-Software.")
                 Text(AppLinks.copyright)
-                Text("Das USB-Protokoll ist aus dem fujitsu-Backend von SANE portiert.")
-                Text("Scanr gehört nicht zu Fujitsu, PFU oder Ricoh. ScanSnap ist deren Marke.")
+                Text("Das USB-Protokoll ist aus den Backends fujitsu und pixma von SANE portiert.")
+                Text("Scanr gehört nicht zu Fujitsu, PFU, Ricoh oder Canon. ScanSnap und CanoScan sind Marken ihrer Inhaber.")
             }
             .font(.callout)
             Section("Hilfe") {

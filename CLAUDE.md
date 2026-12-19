@@ -1,9 +1,10 @@
 # Scanr
 
-Persönliche macOS-Menüleisten-App, die einen Fujitsu ScanSnap iX500 direkt über USB ansteuert (Ersatz für die Hersteller-Software). Nicht sandboxed, IOUSBHost. Lizenz: GPL-3.0-or-later (siehe `LICENSE`).
+Persönliche macOS-Menüleisten-App, die einen Fujitsu ScanSnap iX500 (Dokumente) und einen Canon CanoScan 9000F Mark II (Fotos vom Glas) direkt über USB ansteuert, ohne Hersteller-Software. Nicht sandboxed, IOUSBHost. Lizenz: GPL-3.0-or-later (siehe `LICENSE`).
 
 - Plan: `~/Documents/Doku/02 Projekte/Apps/Scanr/Implementierungsplan.md`
 - Protokollreferenz: `Referenz/sane-fujitsu/` (SANE-Backend, nur lesen)
+- Protokollreferenz Canon: `Referenz/sane-pixma/` (SANE-Backend pixma, nur lesen, Herkunft in `HERKUNFT.md`)
 - Paket: `Package/` (`ScannerKit`, `scanr-cli`)
 
 ## Bauen und testen

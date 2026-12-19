@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Prüfwerkzeug für den Scanner am USB. Nur für Entwicklung.
 func usage() -> Never {
-    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>] | canon info | canon buttons [--seconds <n>] [--save <datei>]\n".utf8))
+    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>] | canon info | canon buttons [--seconds <n>] [--save <datei>] | canon scan --dpi <n> --out <ordner>\n".utf8))
     exit(2)
 }
 
@@ -61,6 +61,20 @@ func writePNG(_ image: CGImage, dpi: Int, to url: URL) throws {
     let props: [CFString: Any] = [kCGImagePropertyDPIWidth: dpi, kCGImagePropertyDPIHeight: dpi]
     CGImageDestinationAddImage(dest, image, props as CFDictionary)
     guard CGImageDestinationFinalize(dest) else { throw CocoaError(.fileWriteUnknown) }
+}
+
+/// Meldet den Fortschritt nur in Schritten von zehn Prozent.
+final class ProgressSteps: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = -1
+    func next(_ fraction: Double) -> Int? {
+        let percent = Int(fraction * 10) * 10
+        return lock.withLock {
+            guard percent > last else { return nil }
+            last = percent
+            return percent
+        }
+    }
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -279,6 +293,39 @@ case "canon":
                 print("\(Date().formatted(date: .omitted, time: .standard)) \(label): \(hex)")
                 if let save { try Data(packet).write(to: URL(fileURLWithPath: save)) }
             }
+        } catch {
+            FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+            exit(1)
+        }
+    case "scan":
+        var dpi: Int?
+        var out: String?
+        var rest = args.dropFirst(2)
+        while let a = rest.popFirst() {
+            switch a {
+            case "--dpi": dpi = rest.popFirst().flatMap(Int.init)
+            case "--out": out = rest.popFirst()
+            default: usage()
+            }
+        }
+        guard let dpi, [75, 150, 300, 600, 1200].contains(dpi), let out else { usage() }
+        let dir = URL(fileURLWithPath: out, isDirectory: true)
+        do {
+            setvbuf(stdout, nil, _IOLBF, 0)
+            let session = PixmaScanSession(transport: try IOUSBHostPixmaTransport.open())
+            let start = Date()
+            let step = ProgressSteps()
+            let image = try await session.scan(.fullGlass(dpi: dpi)) { fraction in
+                if let percent = step.next(fraction) { print("\(percent) %") }
+            }
+            let scanned = Date().timeIntervalSince(start)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false)
+                .dateTimeSeparator(.standard).timeSeparator(.omitted).dateSeparator(.omitted))
+            let url = dir.appendingPathComponent("canon-\(dpi)dpi-\(stamp).png")
+            try writePNG(image, dpi: dpi, to: url)
+            print(String(format: "Scan: %.1f s, gesamt: %.1f s", scanned, Date().timeIntervalSince(start)))
+            print("\(url.lastPathComponent): \(image.width) x \(image.height) Pixel")
         } catch {
             FileHandle.standardError.write(Data((message(error) + "\n").utf8))
             exit(1)

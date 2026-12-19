@@ -9,6 +9,9 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
         case bytes([UInt8])
         case timeout
         case error(ScannerError)
+        /// Wartet, bis die lesende Aufgabe abgebrochen ist, und meldet dann eine Zeitüberschreitung,
+        /// wie ein Lesen am Gerät, das während des Abbruchs ohne Daten abläuft.
+        case holdUntilCancelled
     }
 
     private let lock = NSLock()
@@ -17,6 +20,10 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     private var written: [[UInt8]] = []
     private var readCount = 0
     private var interruptCount = 0
+    private var isHolding = false
+
+    /// Wahr, solange ein `holdUntilCancelled` auf den Abbruch wartet.
+    var holding: Bool { lock.withLock { isHolding } }
 
     /// Alle geschriebenen Pakete in Reihenfolge.
     var writes: [[UInt8]] { lock.withLock { written } }
@@ -51,6 +58,11 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
         case .bytes(let b): return Array(b.prefix(maxLength))
         case .timeout: throw PixmaTimeout()
         case .error(let e): throw e
+        case .holdUntilCancelled:
+            lock.withLock { isHolding = true }
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(2)) }
+            lock.withLock { isHolding = false }
+            throw PixmaTimeout()
         }
     }
 

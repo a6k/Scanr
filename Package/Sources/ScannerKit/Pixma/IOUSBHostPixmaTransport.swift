@@ -26,6 +26,7 @@ public final class IOUSBHostPixmaTransport: PixmaTransport, @unchecked Sendable 
     private let interruptSize: Int
     /// Befehl und Antwort gehören zusammen; Schreiben und Lesen nie ineinander.
     private let bulkLock = NSLock()
+    private let interruptCancel = Locked(false)
 
     private init(
         interface: IOUSBHostInterface, endpoints: [Endpoint],
@@ -126,7 +127,12 @@ public final class IOUSBHostPixmaTransport: PixmaTransport, @unchecked Sendable 
     public func readInterrupt(timeout: Duration) async throws -> [UInt8]? {
         // Mindestens 100 ms, sonst läuft die Anfrage ohne Wartezeit ab (`pixma_io_sanei.c`).
         let seconds = max(Self.seconds(timeout), 0.1)
-        return try await onBackgroundThread { try self.readInterruptSync(timeout: seconds) }
+        interruptCancel.set(false)
+        return try await withTaskCancellationHandler {
+            try await onBackgroundThread { try self.readInterruptSync(timeout: seconds) }
+        } onCancel: {
+            abortInterrupt()
+        }
     }
 
     private func onBackgroundThread<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
@@ -166,19 +172,43 @@ public final class IOUSBHostPixmaTransport: PixmaTransport, @unchecked Sendable 
         return Array(UnsafeBufferPointer(start: buffer.bytes.assumingMemoryBound(to: UInt8.self), count: transferred))
     }
 
+    /// IOUSBHost lehnt bei Interrupt-Endpunkten eine Frist an der Anfrage ab (kIOReturnBadArgument).
+    /// Deshalb: Anfrage ohne Frist einreihen, selbst warten, bei Ablauf abbrechen. Kam das Paket
+    /// zwischen Ablauf und Abbruch noch an, geht es nicht verloren: der Abschluss entscheidet.
     private func readInterruptSync(timeout: TimeInterval) throws -> [UInt8]? {
         let buffer = NSMutableData(length: max(interruptSize, 64))!
-        var transferred = 0
+        let done = DispatchSemaphore(value: 0)
+        let result = Locked<(status: IOReturn, count: Int)>((kIOReturnSuccess, 0))
         do {
-            try interruptIn.__sendIORequest(with: buffer, bytesTransferred: &transferred, completionTimeout: timeout)
+            try interruptIn.enqueueIORequest(with: buffer, completionTimeout: 0) { status, count in
+                result.set((status, count))
+                done.signal()
+            }
         } catch {
-            recover(interruptIn)
-            let mapped = Self.map(error)
-            if mapped is PixmaTimeout { return nil }
-            throw mapped
+            throw Self.map(error)
         }
-        guard transferred > 0 else { return nil }
-        return Array(UnsafeBufferPointer(start: buffer.bytes.assumingMemoryBound(to: UInt8.self), count: transferred))
+        let cancelled = interruptCancel.isSet
+        if cancelled || done.wait(timeout: .now() + timeout) == .timedOut {
+            try? interruptIn.__abort(with: .synchronous)
+            done.wait()
+        }
+        let (status, count) = result.get()
+        switch status {
+        case kIOReturnSuccess:
+            guard count > 0 else { return nil }
+            return Array(UnsafeBufferPointer(start: buffer.bytes.assumingMemoryBound(to: UInt8.self), count: count))
+        case kIOReturnAborted:
+            return nil
+        default:
+            try? interruptIn.clearStall()
+            throw Self.map(NSError(domain: "IOUSBHostErrorDomain", code: Int(status)))
+        }
+    }
+
+    /// Bricht eine wartende Interrupt-Anfrage ab, wenn die Aufgabe abgebrochen wird.
+    private func abortInterrupt() {
+        interruptCancel.set(true)
+        try? interruptIn.__abort(with: .asynchronous)
     }
 
     /// Nach einem fehlgeschlagenen Transfer Stall löschen und offene Anfragen abbrechen.
@@ -211,4 +241,17 @@ public final class IOUSBHostPixmaTransport: PixmaTransport, @unchecked Sendable 
             return ScannerError.protocolViolation("USB-Fehler \(error)")
         }
     }
+}
+
+/// Kleiner Wertbehälter mit Sperre für Daten zwischen Abschluss-Handler und wartendem Thread.
+private final class Locked<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(_ value: T) { self.value = value }
+    func get() -> T { lock.withLock { value } }
+    func set(_ new: T) { lock.withLock { value = new } }
+}
+
+extension Locked where T == Bool {
+    var isSet: Bool { self.get() }
 }

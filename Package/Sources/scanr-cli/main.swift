@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Prüfwerkzeug für den Scanner am USB. Nur für Entwicklung.
 func usage() -> Never {
-    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>] | canon info | canon buttons [--seconds <n>] [--save <datei>] | canon scan --dpi <n> --out <ordner>\n".utf8))
+    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>] | canon info | canon buttons [--seconds <n>] [--save <datei>] | canon scan --dpi <n> --out <ordner> | canon photos --dpi 300|600|1200 --out <ordner>\n".utf8))
     exit(2)
 }
 
@@ -326,6 +326,42 @@ case "canon":
             try writePNG(image, dpi: dpi, to: url)
             print(String(format: "Scan: %.1f s, gesamt: %.1f s", scanned, Date().timeIntervalSince(start)))
             print("\(url.lastPathComponent): \(image.width) x \(image.height) Pixel")
+        } catch {
+            FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+            exit(1)
+        }
+    case "photos":
+        var dpi: Int?
+        var out: String?
+        var rest = args.dropFirst(2)
+        while let a = rest.popFirst() {
+            switch a {
+            case "--dpi": dpi = rest.popFirst().flatMap(Int.init)
+            case "--out": out = rest.popFirst()
+            default: usage()
+            }
+        }
+        guard let dpi, PhotoProfile.allowedDPI.contains(dpi), let out else { usage() }
+        do {
+            setvbuf(stdout, nil, _IOLBF, 0)
+            let connection = PixmaConnection(transport: try IOUSBHostPixmaTransport.open())
+            let job = PhotoJob(connection: connection,
+                               profile: PhotoProfile(dpi: dpi, jpegQuality: 0.9, rotation: .none),
+                               namer: FileNamer(), outputDir: URL(fileURLWithPath: out, isDirectory: true))
+            let start = Date()
+            let result = await job.run { _ in }
+            for file in result.files { print(file.lastPathComponent) }
+            print(String(format: "Fotos: %d, ganzer Scan: %@, abgebrochen: %@, Dauer: %.1f s", result.photos,
+                         result.fallbackWholeScan ? "ja" : "nein", result.cancelled ? "ja" : "nein",
+                         Date().timeIntervalSince(start)))
+            if let error = result.error {
+                FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+                exit(1)
+            }
+            if let error = result.outputError {
+                FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+                exit(1)
+            }
         } catch {
             FileHandle.standardError.write(Data((message(error) + "\n").utf8))
             exit(1)

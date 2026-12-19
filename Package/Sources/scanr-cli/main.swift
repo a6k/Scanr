@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Prüfwerkzeug für den Scanner am USB. Nur für Entwicklung.
 func usage() -> Never {
-    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>]\n".utf8))
+    FileHandle.standardError.write(Data("Aufruf: scanr-cli inquiry | caps | ghs [--raw] | status --watch | scan --dpi <n> [--duplex] [--overscan] --out <ordner> | job --profile rechnungen|auto|foto [--out <ordner>] | canon info | canon buttons [--seconds <n>] [--save <datei>]\n".utf8))
     exit(2)
 }
 
@@ -236,6 +236,55 @@ case "job":
     } catch {
         FileHandle.standardError.write(Data((message(error) + "\n").utf8))
         exit(1)
+    }
+case "canon":
+    guard args.count >= 2 else { usage() }
+    switch args[1] {
+    case "info":
+        guard args.count == 2 else { usage() }
+        do {
+            let transport = try IOUSBHostPixmaTransport.open()
+            print("Canon CanoScan 9000F Mark II, Interface 0")
+            for ep in transport.endpoints {
+                print(String(format: "Endpunkt 0x%02x: %@ %@, wMaxPacketSize %d", ep.address,
+                             ep.kind.rawValue, ep.isIn ? "in" : "out", ep.maxPacketSize))
+            }
+        } catch {
+            FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+            exit(1)
+        }
+    case "buttons":
+        var seconds: Int?
+        var save: String?
+        var rest = args.dropFirst(2)
+        while let a = rest.popFirst() {
+            switch a {
+            case "--seconds": seconds = rest.popFirst().flatMap(Int.init)
+            case "--save": save = rest.popFirst()
+            default: usage()
+            }
+        }
+        do {
+            let transport = try IOUSBHostPixmaTransport.open()
+            setvbuf(stdout, nil, _IOLBF, 0)
+            let deadline = seconds.map { Date().addingTimeInterval(Double($0)) }
+            print("Warte auf Tastendruck am Scanner (Ctrl-C beendet)...")
+            while deadline.map({ Date() < $0 }) ?? true {
+                guard let packet = try await transport.readInterrupt(timeout: .seconds(1)) else { continue }
+                let hex = packet.map { String(format: "%02x", $0) }.joined(separator: " ")
+                var label = "Paket mit \(packet.count) Byte"
+                if let isAuto = try? PixmaButton.isAutoScan(packet) {
+                    label = isAuto ? "Auto Scan" : "andere Taste"
+                }
+                print("\(Date().formatted(date: .omitted, time: .standard)) \(label): \(hex)")
+                if let save { try Data(packet).write(to: URL(fileURLWithPath: save)) }
+            }
+        } catch {
+            FileHandle.standardError.write(Data((message(error) + "\n").utf8))
+            exit(1)
+        }
+    default:
+        usage()
     }
 default:
     usage()

@@ -9,6 +9,9 @@ public struct PhotoResult: Sendable {
     public let photos: Int
     /// Es wurde kein Foto sicher erkannt, deshalb steht der ganze Scan in voller Auflösung da.
     public let fallbackWholeScan: Bool
+    /// Der Rückfall kam, weil sich gefundene Fotos überlappen oder nicht sicher trennen ließen,
+    /// nicht weil keines da war.
+    public let photosInseparable: Bool
     /// Der Scannerfehler, der den Auftrag beendet hat.
     public let error: ScannerError?
     /// Eine Datei ließ sich nicht schreiben. Was bis dahin geschrieben war, steht in `files`.
@@ -16,11 +19,12 @@ public struct PhotoResult: Sendable {
     /// Der Auftrag wurde abgebrochen. Schon geschriebene Fotos bleiben, die Übersicht fehlt dann.
     public let cancelled: Bool
 
-    public init(files: [URL], photos: Int, fallbackWholeScan: Bool, error: ScannerError?,
-                outputError: OutputError? = nil, cancelled: Bool) {
+    public init(files: [URL], photos: Int, fallbackWholeScan: Bool, photosInseparable: Bool = false,
+                error: ScannerError?, outputError: OutputError? = nil, cancelled: Bool) {
         self.files = files
         self.photos = photos
         self.fallbackWholeScan = fallbackWholeScan
+        self.photosInseparable = photosInseparable
         self.error = error
         self.outputError = outputError
         self.cancelled = cancelled
@@ -78,9 +82,11 @@ public struct PhotoJob: Sendable {
         if Task.isCancelled { return cancelled() }
 
         let found: [DetectedPhoto]
+        var inseparable = false
         do {
             found = try PhotoDetector.detect(in: scan)
         } catch {
+            inseparable = error as? PhotoDetectionError == .overlap
             OutputFile.log.error("Fotoerkennung: \(String(describing: error), privacy: .public), ganzer Scan")
             found = []
         }
@@ -111,11 +117,12 @@ public struct PhotoJob: Sendable {
                 OutputFile.log.error("Foto nicht erzeugt: \(String(describing: error), privacy: .public)")
             }
             let photos = fallback ? 0 : files.count
-            return PhotoResult(files: files, photos: photos, fallbackWholeScan: fallback, error: nil,
+            return PhotoResult(files: files, photos: photos, fallbackWholeScan: fallback,
+                               photosInseparable: inseparable, error: nil,
                                outputError: output, cancelled: Task.isCancelled)
         }
         return PhotoResult(files: files, photos: fallback ? 0 : found.count, fallbackWholeScan: fallback,
-                           error: nil, cancelled: false)
+                           photosInseparable: inseparable, error: nil, cancelled: false)
     }
 
     // MARK: Schreiben

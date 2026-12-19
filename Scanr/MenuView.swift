@@ -10,7 +10,7 @@ struct MenuView: View {
         if let model = controller.model {
             Text(model.displayName)
         }
-        Text(controller.state.text)
+        Text(controller.state.text(model: controller.model))
         if let last = controller.lastMessage {
             Text("\(last.title): \(last.body)")
         }
@@ -49,6 +49,14 @@ struct MenuView: View {
 }
 
 extension ScannerController.State {
+    /// Wie `text`; beim CanoScan zählt der Fortschritt Fotos statt Seiten.
+    func text(model: ScannerModel?) -> String {
+        if model == .canoScan9000FMarkII, case .scanning(let photo) = self, photo > 0 {
+            return "Scannt, Foto \(photo)"
+        }
+        return text
+    }
+
     var text: String {
         switch self {
         case .disconnected: "Kein Scanner verbunden"

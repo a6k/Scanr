@@ -49,7 +49,7 @@ The user interface is in German.
 - macOS 26 or later
 - Fujitsu ScanSnap iX500 or Canon CanoScan 9000F Mark II, connected by USB (one at a time)
 - Vendor software that holds the scanner must not be running. Scanr shows
-  „Von ScanSnap Home belegt“ for the iX500 in that case.
+  „Von einem anderen Programm belegt“ in that case.
 
 Other models are not supported. The iX500 has quirks (it only delivers colour,
 grey and black and white are computed in software; some status queries lock it up) that
@@ -94,7 +94,7 @@ Frederik Ramm, Oliver Schirrmeister, m. allan noah and others), which is license
 `Referenz/sane-fujitsu/` for reference.
 
 The CanoScan driver is written in Swift after the `pixma` backend of SANE
-(`backend/pixma/`, by Wittawat Yamwong, Nicolas Martin and others), also licensed under
+(`backend/pixma/`, by Wittawat Yamwong, Nicolas Martin, Rolf Bensch and others), also licensed under
 GPL-2.0-or-later. The files it follows are kept in `Referenz/sane-pixma/`, with their
 origin in `HERKUNFT.md`.
 

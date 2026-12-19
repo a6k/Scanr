@@ -166,10 +166,20 @@ final class ScannerController {
         self.profiles = profiles
         activeProfileID = ProfileLibrary.active(id: store.activeProfileID, in: profiles).id
         fileNamePattern = environment.defaults.string(forKey: Self.patternKey) ?? Self.defaultPattern
-        photoProfile = environment.defaults.data(forKey: Self.photoProfileKey)
-            .flatMap { try? JSONDecoder().decode(PhotoProfile.self, from: $0) } ?? .start
+        photoProfile = Self.checked(environment.defaults.data(forKey: Self.photoProfileKey)
+            .flatMap { try? JSONDecoder().decode(PhotoProfile.self, from: $0) } ?? .start)
         outputDirectory = environment.defaults.string(forKey: Self.outputDirectoryKey)
             .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? environment.outputDirectory
+    }
+
+    /// Ein gespeichertes Fotoprofil mit fremder Auflösung bekommt die des Startprofils, die
+    /// Qualität wird auf den Bereich des Reglers (10 bis 100 %) begrenzt.
+    static func checked(_ stored: PhotoProfile) -> PhotoProfile {
+        var profile = stored
+        if !PhotoProfile.allowedDPI.contains(profile.dpi) { profile.dpi = PhotoProfile.start.dpi }
+        profile.jpegQuality = profile.jpegQuality.isFinite
+            ? min(max(profile.jpegQuality, 0.1), 1) : PhotoProfile.start.jpegQuality
+        return profile
     }
 
     // MARK: Ablage
@@ -271,8 +281,12 @@ final class ScannerController {
         return FileNamer(pattern: pattern.isEmpty ? Self.defaultPattern : fileNamePattern)
     }
 
-    /// Name, den der nächste Scan mit dem aktiven Profil bekäme.
+    /// Name, den der nächste Scan bekäme: beim CanoScan das erste Foto, sonst mit dem aktiven Profil.
     func previewName(date: Date = Date()) -> String {
+        if model == .canoScan9000FMarkII {
+            return namer.nextURL(in: outputDirectory, date: date, profileName: PhotoProfile.name, ext: "jpg")
+                .lastPathComponent
+        }
         let ext = profile.format == .pdf ? "pdf" : "jpg"
         return namer.nextURL(in: outputDirectory, date: date, profile: profile, ext: ext).lastPathComponent
     }

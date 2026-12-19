@@ -391,6 +391,39 @@ struct ScannerControllerTests {
         #expect(rig.jobs.profiles.isEmpty)
     }
 
+    @Test func storedPhotoProfileWithInvalidValuesFallsBack() {
+        let rig = Rig { _ in FakeOpener([.failure(.notFound)]) }
+        rig.defaults.set(try! JSONEncoder().encode(PhotoProfile(dpi: 450, jpegQuality: 3, rotation: .left90)),
+                         forKey: "photoProfile")
+        #expect(rig.controller().photoProfile == PhotoProfile(dpi: PhotoProfile.start.dpi, jpegQuality: 1,
+                                                              rotation: .left90))
+
+        rig.defaults.set(try! JSONEncoder().encode(PhotoProfile(dpi: 1200, jpegQuality: 0, rotation: .none)),
+                         forKey: "photoProfile")
+        #expect(rig.controller().photoProfile == PhotoProfile(dpi: 1200, jpegQuality: 0.1, rotation: .none))
+    }
+
+    @Test func previewNameUsesPhotoProfileForCanon() async throws {
+        let dir = try OutputFolderTests.makeFolder()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rig = Rig { clock in FakeOpener(connections: [.success(FakeCanonConnection([.idle], clock: clock))]) }
+        let c = rig.controller()
+        #expect(c.chooseOutputDirectory(dir) == nil)
+        c.fileNamePattern = "{profil} {nr}"
+
+        _ = await c.step()
+        #expect(c.model == .canoScan9000FMarkII)
+
+        #expect(c.previewName() == "\(PhotoProfile.name) 01.jpg")
+    }
+
+    @Test func canonProgressCountsPhotos() {
+        #expect(ScannerController.State.scanning(page: 2).text(model: .canoScan9000FMarkII) == "Scannt, Foto 2")
+        #expect(ScannerController.State.scanning(page: 0).text(model: .canoScan9000FMarkII) == "Scannt")
+        #expect(ScannerController.State.scanning(page: 2).text(model: .ix500) == "Scannt, Seite 2")
+        #expect(ScannerController.State.scanning(page: 2).text(model: nil) == "Scannt, Seite 2")
+    }
+
     @Test func photoProfileIsSavedAsJSON() throws {
         let rig = Rig { _ in FakeOpener([.failure(.notFound)]) }
         let c = rig.controller()

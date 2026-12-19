@@ -82,6 +82,28 @@ final class PhotoJobTests: XCTestCase {
         XCTAssertEqual(properties(dir.appendingPathComponent("2026-12-19 scan 01 übersicht.jpg")).dpi, 150)
     }
 
+    func testJobEmptyGlassIsNotInseparable() async throws {
+        let scan = TestPages.glass(dpi: 300, photos: [])
+        let job = PhotoJob(connection: FakePhotoScanner(image: scan), profile: profile, namer: namer, outputDir: dir)
+        let result = await job.run(date: date) { _ in }
+        XCTAssertTrue(result.fallbackWholeScan)
+        XCTAssertFalse(result.photosInseparable)
+    }
+
+    /// Zwei Fotos übereinander, das obere quer gedreht: nicht trennbar, Rückfall auf den ganzen Scan.
+    func testJobOverlappingPhotosAreInseparable() async throws {
+        let a = GlassPhoto(center: CGPoint(x: 1200, y: 1600), width: 1400, height: 1000, degrees: 0)
+        let b = GlassPhoto(center: CGPoint(x: 1500, y: 1900), width: 1000, height: 1400, degrees: 30,
+                           color: (60, 140, 70))
+        let scan = TestPages.glass(dpi: 300, photos: [a, b])
+        let job = PhotoJob(connection: FakePhotoScanner(image: scan), profile: profile, namer: namer, outputDir: dir)
+        let result = await job.run(date: date) { _ in }
+
+        XCTAssertTrue(result.fallbackWholeScan)
+        XCTAssertTrue(result.photosInseparable)
+        XCTAssertEqual(result.photos, 0)
+    }
+
     func testJobOverviewAvoidsLeftoverName() async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         // Rest eines früheren Laufs, dessen Fotos gelöscht wurden.

@@ -39,6 +39,8 @@ public struct PhotoResult: Sendable {
 public struct PhotoJob: Sendable {
     /// So oft wird nach einem Namenskonflikt ein neuer Name erfragt.
     static let nameTries = 5
+    /// So viele Namen werden für die Übersicht versucht.
+    static let overviewNames = 99
     /// Auflösung der Übersicht.
     public static let overviewDPI = 150
 
@@ -136,14 +138,24 @@ public struct PhotoJob: Sendable {
     }
 
     /// Der ganze Scan, verkleinert auf 150 dpi, benannt nach der ersten Datei des Laufs.
+    /// Liegt dort schon eine Übersicht (etwa aus einem früheren Lauf, dessen Fotos gelöscht
+    /// wurden), bekommt die neue eine Nummer: „… übersicht 2.jpg“, „… übersicht 3.jpg“.
     private func writeOverview(_ scan: CGImage, after first: URL) throws -> URL {
-        let base = first.deletingPathExtension().lastPathComponent
-        let url = first.deletingLastPathComponent().appendingPathComponent(base + " übersicht.jpg")
+        let base = first.deletingPathExtension().lastPathComponent + " übersicht"
+        let dir = first.deletingLastPathComponent()
         guard let small = Self.downscale(scan, factor: Double(Self.overviewDPI) / Double(profile.dpi)),
               let data = JPEGWriter.encode(small, dpi: Self.overviewDPI, quality: profile.jpegQuality)
         else { throw OutputError.encodingFailed }
-        try write(data, to: url)
-        return url
+        for n in 1...Self.overviewNames {
+            let url = dir.appendingPathComponent(n == 1 ? base + ".jpg" : base + " \(n).jpg")
+            do {
+                try write(data, to: url)
+                return url
+            } catch OutputError.destinationExists {
+                continue
+            }
+        }
+        throw OutputError.destinationExists
     }
 
     private func write(_ data: Data, to url: URL) throws {

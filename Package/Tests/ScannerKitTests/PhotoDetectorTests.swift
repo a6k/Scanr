@@ -59,6 +59,18 @@ final class PhotoDetectorTests: XCTestCase {
         assertMatches(found, [photo.corners], width: image.width)
     }
 
+    /// Wie am Gerät: Der weiße Rand liegt nur wenige Stufen über der Deckelfarbe 237/238/236.
+    /// Bekannte Grenze, die Erkennung schneidet dann ohne Rand.
+    func testDetectsPhotoWithDeviceWhiteBorder() throws {
+        let photo = GlassPhoto(center: CGPoint(x: 640, y: 800), width: 700, height: 500, degrees: 6,
+                               border: 30, borderColor: (240, 240, 238))
+        let image = TestPages.glass(photos: [photo])
+        XCTExpectFailure("Weißer Fotorand hat am Gerät fast Deckelfarbe; Erkennung schneidet ohne Rand. "
+                         + "Die Übersicht macht es sichtbar.")
+        let found = try PhotoDetector.detect(in: image)
+        assertMatches(found, [photo.corners], width: image.width)
+    }
+
     func testEmptyGlassFindsNothing() throws {
         let image = TestPages.glass(photos: [])
         XCTAssertEqual(try PhotoDetector.detect(in: image), [])

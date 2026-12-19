@@ -82,6 +82,22 @@ final class PhotoJobTests: XCTestCase {
         XCTAssertEqual(properties(dir.appendingPathComponent("2026-12-19 scan 01 übersicht.jpg")).dpi, 150)
     }
 
+    func testJobOverviewAvoidsLeftoverName() async throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // Rest eines früheren Laufs, dessen Fotos gelöscht wurden.
+        try Data("alt".utf8).write(to: dir.appendingPathComponent("2026-12-19 scan 01 übersicht.jpg"))
+        let scan = TestPages.glass(dpi: 300, photos: [])
+        let job = PhotoJob(connection: FakePhotoScanner(image: scan), profile: profile, namer: namer, outputDir: dir)
+        let result = await job.run(date: date) { _ in }
+
+        XCTAssertNil(result.outputError)
+        XCTAssertEqual(result.files.map(\.lastPathComponent.precomposedStringWithCanonicalMapping),
+                       ["2026-12-19 scan 01.jpg", "2026-12-19 scan 01 übersicht 2.jpg"])
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("2026-12-19 scan 01 übersicht.jpg")),
+                       Data("alt".utf8), "alte Übersicht unverändert")
+        XCTAssertEqual(properties(dir.appendingPathComponent("2026-12-19 scan 01 übersicht 2.jpg")).dpi, 150)
+    }
+
     func testJobDisconnectLeavesNoTemp() async throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let job = PhotoJob(connection: FakePhotoScanner(error: .disconnected), profile: profile, namer: namer,

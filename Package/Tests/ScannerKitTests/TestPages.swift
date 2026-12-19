@@ -88,8 +88,10 @@ struct GlassPhoto {
     var height: Double
     var degrees: Double
     var color: (UInt8, UInt8, UInt8) = (200, 60, 50)
-    /// Weißer Rand (255) in Pixeln, der zur Größe gehört.
+    /// Weißer Rand in Pixeln, der zur Größe gehört.
     var border: Double = 0
+    /// Farbe des Rands; reines Weiß, wie es am Gerät nicht vorkommt (dort etwa 237/237/234).
+    var borderColor: (UInt8, UInt8, UInt8) = (255, 255, 255)
 
     /// Ecken im Bild (Ursprung oben links, y nach unten), im Uhrzeigersinn ab oben links.
     var corners: [CGPoint] { corners(inset: 0) }
@@ -147,7 +149,7 @@ extension TestPages {
         }
         for photo in photos {
             if photo.border > 0 {
-                fill(photo.corners, (255, 255, 255))
+                fill(photo.corners, photo.borderColor)
             }
             fill(photo.corners(inset: photo.border), photo.color)
             // Markierung: ein Fünftel der Breite und Höhe, oben links im Bildteil.

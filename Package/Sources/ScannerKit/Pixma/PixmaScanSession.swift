@@ -19,6 +19,10 @@ public final class PixmaScanSession {
     static let blockHeaderLength = 16
     /// Erstes Lesen eines Bildblocks (`read_image_block`).
     static let firstReadLength = 512
+    /// Pause nach einem leeren Bildblock (`mp810_fill_buffer`).
+    static let emptyBlockPause: Duration = .milliseconds(10)
+    /// Längste Wartezeit nur mit leeren Bildblöcken, bevor der Scan als hängend gilt.
+    static let maxIdle: Duration = .seconds(60)
 
     private let transport: any PixmaTransport
     private let sleep: @Sendable (Duration) async throws -> Void
@@ -38,13 +42,22 @@ public final class PixmaScanSession {
     /// empfangenen Rohdaten (0 bis 1).
     public func scan(_ area: PixmaScanArea, progress: @Sendable (Double) -> Void) async throws -> CGImage {
         let parameters = PixmaScanParameters(area: area, calibrate: !calibrated)
-        // Schlägt schon der XML-Dialog fehl, gibt es nichts abzuschließen (`mp810_scan`).
-        try await xmlDialog(Self.xmlStartJob)
-        try await xmlDialog(Self.xmlModeShift)
+        // Schlägt schon StartJob fehl, ist kein Auftrag offen und es gibt nichts abzuschließen
+        // (`mp810_scan`). Die beiden XML-Antworten werden auch bei Abbruch abgewartet (höchstens
+        // 15 s): eine spät eintreffende Antwort bliebe sonst im Bulk-In liegen und verwirrte den
+        // nächsten Scan. Ist StartJob durch, wird der Auftrag in jedem Fall mit EndJob geschlossen.
+        try await xmlDialog(Self.xmlStartJob, honorsCancellation: false)
+        do {
+            try await xmlDialog(Self.xmlModeShift, honorsCancellation: false)
+        } catch {
+            try? await xmlDialog(Self.xmlEndJob, honorsCancellation: false)
+            throw error
+        }
 
         var transferring = false
         let raw: [UInt8]
         do {
+            try Task.checkCancellation()
             await drainInterrupts()
             try await startSession()
             try await initLamp()
@@ -69,9 +82,9 @@ public final class PixmaScanSession {
     // MARK: Schritte
 
     /// `send_xml_dialog`: Text roh schreiben, Antwort bis 1024 Byte lesen, sie muss OK enthalten.
-    private func xmlDialog(_ xml: String) async throws {
+    private func xmlDialog(_ xml: String, honorsCancellation: Bool) async throws {
         try await transport.write(Array(xml.utf8), timeout: .seconds(1))
-        let reply = try await readWithRetries(maxLength: 1024)
+        let reply = try await readWithRetries(maxLength: 1024, honorsCancellation: honorsCancellation)
         let text = String(decoding: reply, as: UTF8.self)
         guard text.range(of: Self.xmlOK, options: .caseInsensitive) != nil else {
             throw ScannerError.protocolViolation("XML-Antwort ohne OK")
@@ -89,6 +102,9 @@ public final class PixmaScanSession {
 
     /// `start_session`, bei Busy bis zu zehnmal im Abstand von einer Sekunde. Bleibt das Gerät
     /// beschäftigt: Bulk-In leeren, Sitzung abbrechen, eine halbe Sekunde warten, ein letzter Versuch.
+    /// C rettet auch bei ETIMEDOUT. `exchange` meldet eine ausbleibende Antwort aber nur als
+    /// `protocolViolation` mit Text, nicht als eigenen Fall; darauf zu prüfen wäre brüchig.
+    /// Nach 15 s ohne Antwort endet der Scan deshalb mit diesem Fehler.
     private func startSession() async throws {
         var retries = 10
         while true {
@@ -144,12 +160,23 @@ public final class PixmaScanSession {
         var raw = [UInt8]()
         raw.reserveCapacity(expected)
         var lastBlock: UInt8 = 0
+        var idle: Duration = .zero
         while lastBlock & 0x28 != 0x28 {
             try Task.checkCancellation()
             transferring = true
-            let flags = try await readImageBlock(lastBlock: lastBlock, into: &raw)
+            let (flags, length) = try await readImageBlock(lastBlock: lastBlock, into: &raw)
             transferring = false
             lastBlock = flags & 0x38
+            // Ein hängendes Gerät darf die Schleife nicht endlos laufen lassen: mehr Daten als
+            // erwartet (plus ein Block Spielraum) oder 60 s Wartezeit nur mit leeren Blöcken.
+            // Gezählt wird die Wartezeit der leeren Blöcke; die echte Zeit ist etwas länger.
+            guard raw.count <= expected + Self.imageBlockSize else {
+                throw ScannerError.protocolViolation("Mehr Bilddaten als erwartet (\(raw.count) Byte)")
+            }
+            idle = length == 0 ? idle + Self.emptyBlockPause : .zero
+            guard idle <= Self.maxIdle else {
+                throw ScannerError.protocolViolation("Keine Bilddaten seit 60 Sekunden")
+            }
             if expected > 0 { progress(min(1, Double(raw.count) / Double(expected))) }
         }
         return raw
@@ -158,7 +185,7 @@ public final class PixmaScanSession {
     /// `read_image_block`: Anfrage mit 16 Byte, erstes Lesen 512 Byte, dann der Rest des Blocks.
     /// Liefert die Flags aus Byte 8 des Kopfs. Ein Block mit Länge 0 heißt: noch keine Daten,
     /// 10 ms warten.
-    private func readImageBlock(lastBlock: UInt8, into raw: inout [UInt8]) async throws -> UInt8 {
+    private func readImageBlock(lastBlock: UInt8, into raw: inout [UInt8]) async throws -> (flags: UInt8, length: Int) {
         var cmd = [UInt8](repeating: 0, count: 16)
         cmd[0] = UInt8(PixmaOpcode.readImage.rawValue >> 8)
         cmd[1] = UInt8(PixmaOpcode.readImage.rawValue & 0xff)
@@ -199,16 +226,21 @@ public final class PixmaScanSession {
             raw.append(contentsOf: chunk)
             received += chunk.count
         }
-        if length == 0 { try await sleep(.milliseconds(10)) }
-        return flags
+        if length == 0 { try await sleep(Self.emptyBlockPause) }
+        return (flags, length)
     }
 
     /// `mp810_finish_scan`: nach Abbruch mitten in der Übertragung Bulk-In leeren, dann
     /// Sitzung abbrechen und XML `EndJob`. Fehler hier ändern das Ergebnis nicht.
+    /// Läuft auch in einer abgebrochenen Aufgabe voll durch: nach einem Abbruch antwortet das
+    /// Gerät erst, wenn der Schlitten zurück ist (rund 5 s). `exchange` prüft keinen Abbruch,
+    /// der XML-Dialog wartet hier ebenfalls die vollen 15 s.
+    /// Nicht übernommen: `read_error_info` nach `PIXMA_ECANCELED` (`mp810_fill_buffer`); SANE
+    /// selbst kennt die Bedeutung nicht, und das Ergebnis wird dort nicht ausgewertet.
     private func finish(drain: Bool) async {
         if drain { await drainBulkIn() }
         _ = try? await transport.exchange(.abortSession, payload: nil, dataIn: 0)
-        try? await xmlDialog(Self.xmlEndJob)
+        try? await xmlDialog(Self.xmlEndJob, honorsCancellation: false)
     }
 
     /// `drain_bulk_in`: lesen, bis nichts mehr kommt oder ein Fehler auftritt.
@@ -216,14 +248,14 @@ public final class PixmaScanSession {
         while (try? await transport.read(maxLength: Self.imageBlockSize, timeout: .seconds(1))) != nil {}
     }
 
-    /// Lesen wie in `pixma_cmd_transaction`: bis zu 15 Versuche zu je einer Sekunde. Zwischen den
-    /// Versuchen wird ein Abbruch der Aufgabe geprüft.
-    private func readWithRetries(maxLength: Int) async throws -> [UInt8] {
+    /// Lesen wie in `pixma_cmd_transaction`: bis zu 15 Versuche zu je einer Sekunde. Mit
+    /// `honorsCancellation` wird zwischen den Versuchen ein Abbruch der Aufgabe geprüft.
+    private func readWithRetries(maxLength: Int, honorsCancellation: Bool = true) async throws -> [UInt8] {
         for _ in 0..<15 {
             do {
                 return try await transport.read(maxLength: maxLength, timeout: .seconds(1))
             } catch is PixmaTimeout {
-                try Task.checkCancellation()
+                if honorsCancellation { try Task.checkCancellation() }
             }
         }
         throw ScannerError.protocolViolation("Pixma: keine Antwort nach 15 Sekunden")

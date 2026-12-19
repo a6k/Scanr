@@ -21,6 +21,17 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     private var readCount = 0
     private var interruptCount = 0
     private var isHolding = false
+    private var log: [Event] = []
+
+    /// Schreiben und Lesen in der Reihenfolge, in der sie geschahen.
+    enum Event: Equatable {
+        case write([UInt8])
+        case read
+    }
+
+    var events: [Event] { lock.withLock { log } }
+    /// Noch nicht abgeholte Lese-Antworten.
+    var pendingReads: Int { lock.withLock { reads.count } }
 
     /// Wahr, solange ein `holdUntilCancelled` auf den Abbruch wartet.
     var holding: Bool { lock.withLock { isHolding } }
@@ -46,12 +57,13 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     func enqueueInterrupt(_ packet: [UInt8]?) { lock.withLock { interrupts.append(packet) } }
 
     func write(_ bytes: [UInt8], timeout: Duration) async throws {
-        lock.withLock { written.append(bytes) }
+        lock.withLock { written.append(bytes); log.append(.write(bytes)) }
     }
 
     func read(maxLength: Int, timeout: Duration) async throws -> [UInt8] {
         let step: ReadStep = lock.withLock {
             readCount += 1
+            log.append(.read)
             return reads.isEmpty ? .timeout : reads.removeFirst()
         }
         switch step {

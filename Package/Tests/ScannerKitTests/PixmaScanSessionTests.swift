@@ -217,6 +217,71 @@ final class PixmaScanSessionTests: XCTestCase {
         let ops = opcodes(fake.writes)
         XCTAssertEqual(Array(ops.suffix(4)), ["d420", "d420", "ef20", "EndJob"])
         XCTAssertEqual(fake.writes.last, Array(xmlEnd.utf8))
+        // Nach dem letzten Bildanfrage-Schreiben: der gehaltene Lesevorgang, dann mindestens ein
+        // Lesen zum Leeren des Bulk-In, erst danach abortSession.
+        let events = fake.events
+        let lastRead = events.lastIndex { if case .write(let w) = $0 { return opcode(w) == 0xd420 }; return false }!
+        let abort = events.lastIndex { if case .write(let w) = $0 { return opcode(w) == 0xef20 }; return false }!
+        let readsBetween = events[(lastRead + 1)..<abort].filter { $0 == .read }.count
+        XCTAssertEqual(readsBetween, 2, "gehaltenes Lesen und ein Leeren")
+        XCTAssertEqual(fake.pendingReads, 0)
+    }
+
+    func testCancelWaitsForLateEndJobReply() async throws {
+        let fake = FakePixmaTransport()
+        let sleeps = SleepRecorder()
+        enqueueWarmup(fake)
+        fake.enqueue(.holdUntilCancelled)
+        fake.enqueue(.timeout)                                   // Bulk-In leer
+        fake.enqueueResponse()                                   // abortSession
+        for _ in 0..<5 { fake.enqueue(.timeout) }                // Schlitten fährt zurück
+        xmlOK(fake)                                              // EndJob kommt spät
+        let scanArea = area
+        let task = Task {
+            let session = PixmaScanSession(transport: fake, sleep: { try await sleeps.sleep($0) })
+            return try await session.scan(scanArea) { _ in }
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while !fake.holding && Date() < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        task.cancel()
+        let result = await task.result
+
+        XCTAssertThrowsError(try result.get()) { XCTAssertTrue($0 is CancellationError, "\($0)") }
+        XCTAssertEqual(fake.pendingReads, 0, "die späte EndJob-Antwort ist abgeholt")
+    }
+
+    func testTooMuchImageDataFails() async throws {
+        let fake = FakePixmaTransport()
+        let sleeps = SleepRecorder()
+        enqueueWarmup(fake)
+        // 10 Blöcke zu 60000 Byte ohne Ende-Flag: weit mehr als erwartet plus ein Block.
+        for _ in 0..<10 { enqueueBlock(fake, flags: 0x00, data: [UInt8](repeating: 1, count: 60000)) }
+        let session = PixmaScanSession(transport: fake, sleep: sleeps.sleep)
+
+        do {
+            _ = try await session.scan(area) { _ in }
+            XCTFail("Scan darf nicht gelingen")
+        } catch ScannerError.protocolViolation(let detail) {
+            XCTAssertTrue(detail.contains("Mehr Bilddaten"), detail)
+        }
+        XCTAssertEqual(opcodes(fake.writes).filter { $0 == "d420" }.count, 9)
+    }
+
+    func testEndlessEmptyBlocksFail() async throws {
+        let fake = FakePixmaTransport()
+        let sleeps = SleepRecorder()
+        enqueueWarmup(fake)
+        // 60 s in Schritten von 10 ms sind 6000 leere Blöcke; der 6001. löst den Fehler aus.
+        for _ in 0..<6010 { enqueueBlock(fake, flags: 0x00, data: []) }
+        let session = PixmaScanSession(transport: fake, sleep: sleeps.sleep)
+
+        do {
+            _ = try await session.scan(area) { _ in }
+            XCTFail("Scan darf nicht gelingen")
+        } catch ScannerError.protocolViolation(let detail) {
+            XCTAssertTrue(detail.contains("60 Sekunden"), detail)
+        }
+        XCTAssertEqual(opcodes(fake.writes).filter { $0 == "d420" }.count, 6001)
     }
 }
 

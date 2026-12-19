@@ -29,3 +29,17 @@ xcodebuild test -project Scanr.xcodeproj -scheme Scanr -destination 'platform=ma
 - Commit-Messages auf Deutsch, am Ende `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Direkt auf `main` arbeiten, nach jeder Änderung committen.
 - Wissen gehört in den Vault, nicht in diese Datei.
+
+## Jede neue Version
+
+Ansage vom 2026-12-19. Zu jeder veröffentlichten Version gehört ein Eintrag in der
+Versionshistorie auf comodin.com, ohne dass der Entwickler daran erinnern muss:
+
+1. Im Repo `Webseiten/comodin.com` in `src/data/scanr-historie.json` den Eintrag anlegen
+   (Version, Build, Datum, `veroeffentlicht: true`, Texte DE und EN nach Neu, Geändert, Behoben).
+2. Dort auch Download-Knopf und Links auf den neuen Tag umstellen (Projektseite DE und EN,
+   `hilfe/index.html`, `help/index.html`), bauen mit Node 24, committen.
+3. Der Entwickler deployt selbst. Am Ende ausdrücklich daran erinnern, die comodin-Seiten zu
+   deployen, und danach Historie und Download-Links live prüfen.
+
+DMG ab 0.7 mit `scripts/dmg-gestalten.sh` (Hintergrund aus `scripts/dmg-hintergrund.swift`).

@@ -75,6 +75,9 @@ nonisolated struct ResultMessage: Equatable, Sendable {
     /// „3 Fotos gespeichert“, „ganzer Scan gespeichert“ oder nil, wenn keine Datei steht.
     private static func savedPhotos(_ result: PhotoResult) -> String? {
         if result.files.isEmpty { return nil }
+        if result.fallbackWholeScan && result.lidOpen {
+            return "deckel offen? Ganzer Scan gespeichert"
+        }
         if result.fallbackWholeScan {
             let reason = result.photosInseparable ? "fotos nicht trennbar" : "kein Foto erkannt"
             return "\(reason), ganzer Scan gespeichert"

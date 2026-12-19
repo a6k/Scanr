@@ -156,6 +156,11 @@ struct ResultMessageTests {
                                                     photosInseparable: true, error: nil, cancelled: false))
         #expect(inseparable.title == "Scan gespeichert")
         #expect(inseparable.body == "Fotos nicht trennbar, ganzer Scan gespeichert")
+
+        let lidOpen = ResultMessage(PhotoResult(files: [a, b], photos: 0, fallbackWholeScan: true,
+                                                lidOpen: true, error: nil, cancelled: false))
+        #expect(lidOpen == ResultMessage(title: "Scan gespeichert", body: "Deckel offen? Ganzer Scan gespeichert",
+                                         files: [a, b]))
     }
 
     @Test func photoScannerErrorSavesNothing() {

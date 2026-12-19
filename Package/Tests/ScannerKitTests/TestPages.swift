@@ -162,6 +162,21 @@ extension TestPages {
         return ctx.makeImage()!
     }
 
+    /// Glas bei offenem Deckel (etwa ein Tablet darunter): dunkle Streifen an allen vier
+    /// Kanten, dazwischen Deckelfarbe. `strip` ist die Breite eines Streifens in Pixeln.
+    static func glassWithDarkEdges(dpi: Int = 150, strip: Int) -> CGImage {
+        let base = glass(dpi: dpi, photos: [])
+        let w = base.width, h = base.height
+        let ctx = CGContext(
+            data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.draw(base, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.setFillColor(red: 40 / 255, green: 40 / 255, blue: 45 / 255, alpha: 1)
+        ctx.fill([CGRect(x: 0, y: 0, width: w, height: strip), CGRect(x: 0, y: h - strip, width: w, height: strip),
+                  CGRect(x: 0, y: 0, width: strip, height: h), CGRect(x: w - strip, y: 0, width: strip, height: h)])
+        return ctx.makeImage()!
+    }
+
     /// RGB eines Pixels (Ursprung oben links).
     static func rgb(_ image: CGImage, x: Int, y: Int) -> (Int, Int, Int) {
         let ctx = CGContext(

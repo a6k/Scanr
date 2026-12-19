@@ -12,6 +12,10 @@ public struct PhotoResult: Sendable {
     /// Der Rückfall kam, weil sich gefundene Fotos überlappen oder nicht sicher trennen ließen,
     /// nicht weil keines da war.
     public let photosInseparable: Bool
+    /// Der Rückfall kam, weil ein gefundenes Foto mehr als 90 % des Glases bedeckt. So sieht
+    /// ein Scan bei offenem Deckel aus (etwa ein Tablet auf dem Glas): dunkle Kanten, dazwischen
+    /// die Deckelfläche als vermeintliches Foto.
+    public let lidOpen: Bool
     /// Der Scannerfehler, der den Auftrag beendet hat.
     public let error: ScannerError?
     /// Eine Datei ließ sich nicht schreiben. Was bis dahin geschrieben war, steht in `files`.
@@ -20,11 +24,12 @@ public struct PhotoResult: Sendable {
     public let cancelled: Bool
 
     public init(files: [URL], photos: Int, fallbackWholeScan: Bool, photosInseparable: Bool = false,
-                error: ScannerError?, outputError: OutputError? = nil, cancelled: Bool) {
+                lidOpen: Bool = false, error: ScannerError?, outputError: OutputError? = nil, cancelled: Bool) {
         self.files = files
         self.photos = photos
         self.fallbackWholeScan = fallbackWholeScan
         self.photosInseparable = photosInseparable
+        self.lidOpen = lidOpen
         self.error = error
         self.outputError = outputError
         self.cancelled = cancelled
@@ -81,13 +86,20 @@ public struct PhotoJob: Sendable {
         }
         if Task.isCancelled { return cancelled() }
 
-        let found: [DetectedPhoto]
+        var found: [DetectedPhoto]
         var inseparable = false
         do {
             found = try PhotoDetector.detect(in: scan)
         } catch {
             inseparable = error as? PhotoDetectionError == .overlap
             OutputFile.log.error("Fotoerkennung: \(String(describing: error), privacy: .public), ganzer Scan")
+            found = []
+        }
+        // Ein „Foto“ über fast das ganze Glas ist bei offenem Deckel die Deckelfläche zwischen
+        // dunklen Kanten. Dann lieber den ganzen Scan.
+        let lidOpen = found.contains { Self.coversGlass($0, width: scan.width, height: scan.height) }
+        if lidOpen {
+            OutputFile.log.error("Fotoerkennung: Foto über mehr als 90 % des Glases, Deckel offen? Ganzer Scan")
             found = []
         }
 
@@ -110,7 +122,8 @@ public struct PhotoJob: Sendable {
                 }
             }
             if Task.isCancelled { return cancelled(files, photos: fallback ? 0 : files.count, fallback: fallback) }
-            files.append(try writeOverview(scan, after: files[0]))
+            // Rahmen nur um Fotos, die als eigene Datei dastehen; beim Rückfall keine.
+            files.append(try writeOverview(scan, frames: found.map(\.corners), after: files[0]))
         } catch {
             let output = error as? OutputError ?? .encodingFailed
             if !(error is OutputError) {
@@ -118,11 +131,19 @@ public struct PhotoJob: Sendable {
             }
             let photos = fallback ? 0 : files.count
             return PhotoResult(files: files, photos: photos, fallbackWholeScan: fallback,
-                               photosInseparable: inseparable, error: nil,
+                               photosInseparable: inseparable, lidOpen: lidOpen, error: nil,
                                outputError: output, cancelled: Task.isCancelled)
         }
         return PhotoResult(files: files, photos: fallback ? 0 : found.count, fallbackWholeScan: fallback,
-                           photosInseparable: inseparable, error: nil, cancelled: false)
+                           photosInseparable: inseparable, lidOpen: lidOpen, error: nil, cancelled: false)
+    }
+
+    /// Anteil der Glasfläche, ab dem ein gefundenes Foto als offener Deckel gilt (darüber, nicht gleich).
+    static let maximumGlassShare = 0.9
+
+    /// Bedeckt das Foto mehr als 90 % des Glases (der ganzen Scanfläche)?
+    static func coversGlass(_ photo: DetectedPhoto, width: Int, height: Int) -> Bool {
+        PhotoDetector.area(photo.corners) > maximumGlassShare * Double(width) * Double(height)
     }
 
     // MARK: Schreiben
@@ -145,12 +166,15 @@ public struct PhotoJob: Sendable {
     }
 
     /// Der ganze Scan, verkleinert auf 150 dpi, benannt nach der ersten Datei des Laufs.
+    /// `frames` sind die Ecken der gespeicherten Fotos im vollen Scan; jedes bekommt in der
+    /// Übersicht einen roten Rahmen entlang der erkannten Ecken.
     /// Liegt dort schon eine Übersicht (etwa aus einem früheren Lauf, dessen Fotos gelöscht
     /// wurden), bekommt die neue eine Nummer: „… übersicht 2.jpg“, „… übersicht 3.jpg“.
-    private func writeOverview(_ scan: CGImage, after first: URL) throws -> URL {
+    private func writeOverview(_ scan: CGImage, frames: [[CGPoint]], after first: URL) throws -> URL {
         let base = first.deletingPathExtension().lastPathComponent + " übersicht"
         let dir = first.deletingLastPathComponent()
-        guard let small = Self.downscale(scan, factor: Double(Self.overviewDPI) / Double(profile.dpi)),
+        guard let small = Self.downscale(scan, factor: Double(Self.overviewDPI) / Double(profile.dpi),
+                                         frames: frames),
               let data = JPEGWriter.encode(small, dpi: Self.overviewDPI, quality: profile.jpegQuality)
         else { throw OutputError.encodingFailed }
         for n in 1...Self.overviewNames {
@@ -174,8 +198,12 @@ public struct PhotoJob: Sendable {
         }
     }
 
-    /// Verkleinert mit hoher Interpolationsqualität; `factor` über 1 bleibt bei 1.
-    static func downscale(_ image: CGImage, factor: Double) -> CGImage? {
+    /// Breite der Rahmenlinie in der Übersicht, in Pixeln bei 150 dpi.
+    static let frameWidth = 3.0
+
+    /// Verkleinert mit hoher Interpolationsqualität; `factor` über 1 bleibt bei 1. Um jedes
+    /// Viereck in `frames` (Pixel des vollen Bilds, Ursprung oben links) kommt ein roter Rahmen.
+    static func downscale(_ image: CGImage, factor: Double, frames: [[CGPoint]] = []) -> CGImage? {
         let f = min(1, factor)
         let w = max(1, Int((Double(image.width) * f).rounded()))
         let h = max(1, Int((Double(image.height) * f).rounded()))
@@ -186,6 +214,19 @@ public struct PhotoJob: Sendable {
         else { return nil }
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        if !frames.isEmpty {
+            // Der Kontext zählt y von unten, die Ecken von oben.
+            let sx = Double(w) / Double(image.width), sy = Double(h) / Double(image.height)
+            ctx.setStrokeColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+            ctx.setLineWidth(frameWidth)
+            ctx.setLineJoin(.miter)
+            for quad in frames {
+                ctx.beginPath()
+                ctx.addLines(between: quad.map { CGPoint(x: $0.x * sx, y: Double(h) - $0.y * sy) })
+                ctx.closePath()
+                ctx.strokePath()
+            }
+        }
         return ctx.makeImage()
     }
 }

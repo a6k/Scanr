@@ -80,6 +80,11 @@ public struct FileNamer: Sendable {
     /// schreibt, legt die Datei an, bevor er den nächsten Namen erfragt, und holt bei
     /// `OutputError.destinationExists` einen neuen Namen.
     public func nextURL(in dir: URL, date: Date, profile: ScanProfile, ext: String) -> URL {
+        nextURL(in: dir, date: date, profileName: profile.name, ext: ext)
+    }
+
+    /// Wie die Variante mit Profil, mit dem Namen für `{profil}` direkt.
+    public func nextURL(in dir: URL, date: Date, profileName: String, ext: String) -> URL {
         let tokens = tokens()
         // Regulärer Ausdruck, der Dateien dieses Tages erkennt (beliebige Endung).
         var regex = "^"
@@ -88,7 +93,7 @@ public struct FileNamer: Sendable {
             case .literal(let s): regex += NSRegularExpression.escapedPattern(for: clean(s))
             case .datum: regex += NSRegularExpression.escapedPattern(for: format(date, "yyyy-MM-dd"))
             case .zeit: regex += "[0-9]{2}-[0-9]{2}"
-            case .profil: regex += NSRegularExpression.escapedPattern(for: clean(profile.name))
+            case .profil: regex += NSRegularExpression.escapedPattern(for: clean(profileName))
             case .nr: regex += "([0-9]{2,})"
             }
         }
@@ -117,7 +122,7 @@ public struct FileNamer: Sendable {
             case .literal(let s): name += clean(s)
             case .datum: name += format(date, "yyyy-MM-dd")
             case .zeit: name += format(date, "HH-mm")
-            case .profil: name += clean(profile.name)
+            case .profil: name += clean(profileName)
             case .nr: name += number
             }
         }

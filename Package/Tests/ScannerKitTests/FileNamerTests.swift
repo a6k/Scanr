@@ -93,6 +93,17 @@ final class FileNamerTests: XCTestCase {
                        "Foto 2026-10-22 01.jpg")
     }
 
+    func testNextURLWithProfileNameMatchesProfileVariant() throws {
+        try touch("Foto 2026-10-22 03.jpg")
+        let n = namer("{profil} {datum} {nr}")
+        var p = ScanProfile.foto
+        p.name = "Foto"
+        let byProfile = n.nextURL(in: dir, date: date(2026, 10, 22), profile: p, ext: "jpg")
+        let byName = n.nextURL(in: dir, date: date(2026, 10, 22), profileName: "Foto", ext: "jpg")
+        XCTAssertEqual(byName, byProfile)
+        XCTAssertEqual(byName.lastPathComponent, "Foto 2026-10-22 04.jpg")
+    }
+
     func testUnknownPlaceholderStaysLiteral() {
         let url = namer("{ort} {nr}").nextURL(in: dir, date: date(2026, 10, 22), profile: .auto, ext: "pdf")
         XCTAssertEqual(url.lastPathComponent, "{ort} 01.pdf")

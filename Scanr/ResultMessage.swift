@@ -38,6 +38,51 @@ nonisolated struct ResultMessage: Equatable, Sendable {
         }
     }
 
+    /// Fotos vom Glas (CanoScan). Der Scanner liefert ein Bild oder nichts, deshalb nennt ein
+    /// Scannerfehler nie gespeicherte Dateien.
+    init(_ result: PhotoResult) {
+        files = result.files
+        let saved = Self.savedPhotos(result)
+        if result.cancelled {
+            title = "Scan abgebrochen"
+            if result.files.isEmpty, let output = result.outputError {
+                body = "Abgebrochen. \(Self.describe(output)), nichts gespeichert"
+            } else if result.files.isEmpty {
+                body = "Abgebrochen, nichts gespeichert"
+            } else if result.fallbackWholeScan {
+                body = "Abgebrochen, ganzer Scan gespeichert"
+            } else {
+                body = "Abgebrochen, \(Self.count(result.photos, "Foto", "Fotos")) gespeichert"
+            }
+        } else if let error = result.error {
+            title = "Scan fehlgeschlagen"
+            let name = if case .protocolViolation = error { "Übertragungsfehler" } else { Self.describe(error) }
+            body = "\(name), nichts gespeichert"
+        } else if let output = result.outputError {
+            if let saved {
+                title = "Scan unvollständig"
+                body = "\(Self.describe(output)). \(Self.capitalized(saved))"
+            } else {
+                title = "Scan fehlgeschlagen"
+                body = "\(Self.describe(output)), nichts gespeichert"
+            }
+        } else {
+            title = "Scan gespeichert"
+            body = Self.capitalized(saved ?? "nichts gespeichert")
+        }
+    }
+
+    /// „3 Fotos gespeichert“, „ganzer Scan gespeichert“ oder nil, wenn keine Datei steht.
+    private static func savedPhotos(_ result: PhotoResult) -> String? {
+        if result.files.isEmpty { return nil }
+        if result.fallbackWholeScan { return "kein Foto erkannt, ganzer Scan gespeichert" }
+        return "\(count(result.photos, "Foto", "Fotos")) gespeichert"
+    }
+
+    private static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
+    }
+
     /// Zusatz, wenn im PDF Seiten ohne Textebene stehen.
     private static func withoutText(_ result: ScanResult) -> String {
         result.pagesWithoutText > 0 ? ". Ohne Texterkennung: \(count(result.pagesWithoutText, "Seite", "Seiten"))" : ""

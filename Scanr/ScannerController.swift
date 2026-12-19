@@ -21,19 +21,29 @@ protocol ResultNotifier {
     func post(_ message: ResultMessage)
 }
 
+/// Ergebnis eines Auftrags: Dokumente vom iX500 oder Fotos vom CanoScan.
+nonisolated enum JobResult: Sendable {
+    case documents(ScanResult)
+    case photos(PhotoResult)
+}
+
 /// Alles, was der Controller von außen braucht. Die App setzt Gerät, Uhr und Mitteilungen
 /// ein, Tests ihre Attrappen.
 struct ScannerEnvironment {
+    /// Startet den Auftrag passend zum Modell der Verbindung: `ScanJob` mit `profile` beim iX500,
+    /// `PhotoJob` mit `photoProfile` beim CanoScan. Läuft nicht auf dem Main Actor, die
+    /// Fotoerkennung rechnet dort einige Sekunden.
     typealias JobRunner = @Sendable (
-        _ transport: any USBTransport, _ profile: ScanProfile, _ namer: FileNamer, _ outputDirectory: URL,
+        _ connection: any ScannerConnection, _ profile: ScanProfile, _ photoProfile: PhotoProfile,
+        _ namer: FileNamer, _ outputDirectory: URL,
         _ progress: @escaping @Sendable (ScanProgress) -> Void
-    ) async -> ScanResult
+    ) async -> JobResult
 
     var defaults: UserDefaults
     var outputDirectory: URL
     var clock: any PollClock
     var notifier: any ResultNotifier
-    var open: @Sendable () throws -> any USBTransport
+    var open: @Sendable () throws -> any ScannerConnection
     var runJob: JobRunner
     /// Protokolliert einen Scannerfehler. Der Controller ruft es nur, wenn sich der Fehler ändert.
     var logFailure: (String) -> Void = { detail in
@@ -47,11 +57,32 @@ struct ScannerEnvironment {
             outputDirectory: FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0],
             clock: SystemClock(),
             notifier: notifier,
-            open: { try IOUSBHostTransport.open() },
-            runJob: { transport, profile, namer, dir, progress in
-                await ScanJob(transport: transport, profile: profile, namer: namer, outputDir: dir)
-                    .run(progress: progress)
+            open: { try ScannerOpener.openAny() },
+            runJob: { connection, profile, photoProfile, namer, dir, progress in
+                await runLive(connection, profile, photoProfile, namer, dir, progress)
             })
+    }
+
+    /// Nicht isoliert: `PhotoJob` rechnet die Erkennung synchron, das darf nicht auf dem
+    /// Main Actor geschehen.
+    nonisolated private static func runLive(
+        _ connection: any ScannerConnection, _ profile: ScanProfile, _ photoProfile: PhotoProfile,
+        _ namer: FileNamer, _ dir: URL, _ progress: @escaping @Sendable (ScanProgress) -> Void
+    ) async -> JobResult {
+        switch connection.model {
+        case .ix500:
+            if let fujitsu = connection as? FujitsuConnection {
+                return .documents(await ScanJob(transport: fujitsu.transport, profile: profile, namer: namer,
+                                                outputDir: dir).run(progress: progress))
+            }
+        case .canoScan9000FMarkII:
+            if let scanner = connection as? any PhotoScanner {
+                return .photos(await PhotoJob(connection: scanner, profile: photoProfile, namer: namer,
+                                              outputDir: dir).run(progress: progress))
+            }
+        }
+        let error = ScannerError.protocolViolation("Verbindung passt nicht zu \(connection.model)")
+        return .documents(ScanResult(files: [], pages: 0, error: .scanner(error), scannerError: error))
     }
 }
 
@@ -60,7 +91,8 @@ struct ScannerEnvironment {
 final class ScannerController {
     enum State: Equatable {
         case disconnected
-        case heldByScanSnapHome
+        /// Ein anderes Programm hält das Gerät (etwa ScanSnap Home).
+        case heldByOtherApp
         case ready
         /// Die Einzugsklappe ist offen (GHS), ein Scan würde sofort scheitern.
         case coverOpen
@@ -91,11 +123,22 @@ final class ScannerController {
     nonisolated static let log = Logger(subsystem: "app.comodin.Scanr", category: "scanner")
     static let patternKey = "fileNamePattern"
     static let outputDirectoryKey = "outputDirectory"
+    static let photoProfileKey = "photoProfile"
     static let defaultPattern = FileNamer().pattern
     static let coverOpenText = "Klappe offen, bitte schließen"
     static let notStartedTitle = "Scan nicht gestartet"
 
     private(set) var state: State = .disconnected
+    /// Das verbundene Gerät; ohne Verbindung nil.
+    private(set) var model: ScannerModel?
+    /// Einstellungen für Fotos vom Glas (CanoScan), als JSON gespeichert.
+    var photoProfile: PhotoProfile {
+        didSet {
+            if let data = try? JSONEncoder().encode(photoProfile) {
+                environment.defaults.set(data, forKey: Self.photoProfileKey)
+            }
+        }
+    }
     private(set) var profiles: [ScanProfile]
     private(set) var activeProfileID: String
     var fileNamePattern: String {
@@ -108,7 +151,7 @@ final class ScannerController {
 
     @ObservationIgnored private let environment: ScannerEnvironment
     @ObservationIgnored private let store: ProfileStore
-    @ObservationIgnored private var transport: (any USBTransport)?
+    @ObservationIgnored private var connection: (any ScannerConnection)?
     /// Taste bei der letzten erfolgreichen Abfrage gedrückt. Nur der Wechsel von nicht
     /// gedrückt auf gedrückt startet einen Durchlauf.
     @ObservationIgnored private var buttonWasDown = false
@@ -123,6 +166,8 @@ final class ScannerController {
         self.profiles = profiles
         activeProfileID = ProfileLibrary.active(id: store.activeProfileID, in: profiles).id
         fileNamePattern = environment.defaults.string(forKey: Self.patternKey) ?? Self.defaultPattern
+        photoProfile = environment.defaults.data(forKey: Self.photoProfileKey)
+            .flatMap { try? JSONDecoder().decode(PhotoProfile.self, from: $0) } ?? .start
         outputDirectory = environment.defaults.string(forKey: Self.outputDirectoryKey)
             .map { URL(fileURLWithPath: $0, isDirectory: true) } ?? environment.outputDirectory
     }
@@ -244,10 +289,10 @@ final class ScannerController {
 
     var isScanning: Bool { scanTask != nil }
 
-    var canScan: Bool { state == .ready && scanTask == nil && transport != nil }
+    var canScan: Bool { state == .ready && scanTask == nil && connection != nil }
 
     func scanNow() {
-        guard canScan, let transport else { return }
+        guard canScan, let connection else { return }
         guard outputDirectoryExists else {
             report(ResultMessage(
                 title: Self.notStartedTitle, body: "Ablage nicht gefunden: \(outputDirectory.path)", files: []))
@@ -260,11 +305,11 @@ final class ScannerController {
             return
         }
         lastMessage = nil   // während des Scans zählt der Status, danach das neue Ergebnis
-        let profile = self.profile, namer = self.namer, dir = outputDirectory
+        let profile = self.profile, photoProfile = self.photoProfile, namer = self.namer, dir = outputDirectory
         let runJob = environment.runJob
         state = .scanning(page: 0)
         scanTask = Task {
-            let result = await runJob(transport, profile, namer, dir) { progress in
+            let result = await runJob(connection, profile, photoProfile, namer, dir) { progress in
                 Task { @MainActor in self.showProgress(progress) }
             }
             finish(result)
@@ -294,19 +339,33 @@ final class ScannerController {
         environment.notifier.post(message)
     }
 
-    private func finish(_ result: ScanResult) {
-        if let error = result.error {
-            Self.log.notice("Durchlauf beendet mit \(String(describing: error), privacy: .public)")
+    private func finish(_ result: JobResult) {
+        let message: ResultMessage
+        let scannerError: ScannerError?
+        switch result {
+        case .documents(let r):
+            if let error = r.error {
+                Self.log.notice("Durchlauf beendet mit \(String(describing: error), privacy: .public)")
+            }
+            scannerError = r.scannerError
+            message = ResultMessage(r)
+        case .photos(let r):
+            if let error = r.error {
+                Self.log.notice("Fotoauftrag beendet mit \(String(describing: error), privacy: .public)")
+            }
+            if let error = r.outputError {
+                Self.log.notice("Fotoauftrag beendet mit \(String(describing: error), privacy: .public)")
+            }
+            scannerError = r.error
+            message = ResultMessage(r)
         }
-        if result.scannerError == .disconnected {
-            transport = nil
-            buttonWasDown = false
-            state = .disconnected
+        if scannerError == .disconnected {
+            drop(.disconnected)
         } else {
             state = .ready
         }
         scanTask = nil
-        report(ResultMessage(result))
+        report(message)
     }
 
     // MARK: Abfrage
@@ -314,24 +373,28 @@ final class ScannerController {
     /// Eine Runde: bei Bedarf verbinden, dann den Gerätestatus abfragen.
     func step() async -> Next {
         let start = environment.clock.now()
-        let transport: any USBTransport
-        switch self.transport.map(Opening.opened) ?? connect() {
-        case .opened(let t): transport = t
+        let connection: any ScannerConnection
+        switch self.connection.map(Opening.opened) ?? connect() {
+        case .opened(let c): connection = c
         case .failed(let next): return next
         }
         do {
-            let status = try await transport.hardwareStatus()
-            // Während der Abfrage wurde per Menü ein Scan gestartet: Ergebnis verwerfen.
+            let status = try await connection.poll()
+            // Während der Abfrage wurde per Menü oder Taste ein Scan gestartet: Ergebnis verwerfen.
+            // Ein zweiter Tastendruck während eines Auftrags startet so keinen zweiten.
             guard scanTask == nil else { return .poll(after: Self.pollInterval) }
             loggedFailure = nil
             state = status.coverOpen ? .coverOpen : .ready
-            let pressed = status.scanButton && !buttonWasDown
-            buttonWasDown = status.scanButton
+            let pressed = status.scanButtonDown && !buttonWasDown
+            buttonWasDown = status.scanButtonDown
             if pressed && status.coverOpen {
                 report(ResultMessage(title: Self.notStartedTitle, body: Self.coverOpenText, files: []))
             } else if pressed {
                 scanNow()
             }
+        } catch is CancellationError {
+            // Die Schleife wurde beendet; die Verbindung bleibt, wie sie ist.
+            return .poll(after: Self.pollInterval)
         } catch {
             guard scanTask == nil else { return .poll(after: Self.pollInterval) }
             return commandFailed(error as? ScannerError ?? .protocolViolation("\(error)"))
@@ -341,14 +404,15 @@ final class ScannerController {
     }
 
     private enum Opening {
-        case opened(any USBTransport)
+        case opened(any ScannerConnection)
         case failed(Next)
     }
 
     private func connect() -> Opening {
         do {
             let opened = try environment.open()
-            transport = opened
+            connection = opened
+            model = opened.model
             buttonWasDown = false
             return .opened(opened)
         } catch {
@@ -367,7 +431,7 @@ final class ScannerController {
         }
     }
 
-    /// Ein Befehl ist gescheitert. Der Transport wird verworfen und auf dem normalen Weg neu
+    /// Ein Befehl ist gescheitert. Die Verbindung wird verworfen und auf dem normalen Weg neu
     /// geöffnet: ein Interface, das in der IORegistry bleibt, meldet keine neue Ankunft.
     private func commandFailed(_ error: ScannerError) -> Next {
         switch error {
@@ -378,7 +442,7 @@ final class ScannerController {
             drop(.disconnected)
             return .poll(after: Self.failureDelay)
         case .deviceHeldByOtherProcess:
-            drop(.heldByScanSnapHome)
+            drop(.heldByOtherApp)
             return .poll(after: Self.heldDelay)
         default:
             let detail = String(describing: error)
@@ -392,7 +456,8 @@ final class ScannerController {
     }
 
     private func drop(_ newState: State) {
-        transport = nil
+        connection = nil
+        model = nil
         buttonWasDown = false
         state = newState
     }

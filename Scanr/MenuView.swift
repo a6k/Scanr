@@ -7,20 +7,28 @@ struct MenuView: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
+        if let model = controller.model {
+            Text(model.displayName)
+        }
         Text(controller.state.text)
         if let last = controller.lastMessage {
             Text("\(last.title): \(last.body)")
         }
         Divider()
-        Picker("Profil", selection: Binding(
-            get: { controller.activeProfileID },
-            set: { controller.selectProfile($0) }
-        )) {
-            ForEach(controller.profiles) { profile in
-                Text(profile.name).tag(profile.id)
+        if controller.model == .canoScan9000FMarkII {
+            // Der CanoScan kennt nur ein Profil, Einstellungen unter „Fotos vom Glas“.
+            Text(PhotoProfile.name)
+        } else {
+            Picker("Profil", selection: Binding(
+                get: { controller.activeProfileID },
+                set: { controller.selectProfile($0) }
+            )) {
+                ForEach(controller.profiles) { profile in
+                    Text(profile.name).tag(profile.id)
+                }
             }
+            .pickerStyle(.inline)
         }
-        .pickerStyle(.inline)
         Divider()
         if controller.isScanning {
             Button("Scan abbrechen") { controller.cancelScan() }
@@ -44,7 +52,7 @@ extension ScannerController.State {
     var text: String {
         switch self {
         case .disconnected: "Kein Scanner verbunden"
-        case .heldByScanSnapHome: "Von ScanSnap Home belegt"
+        case .heldByOtherApp: "Von einem anderen Programm belegt"
         case .ready: "Bereit"
         case .coverOpen: ScannerController.coverOpenText
         case .busy: "Scanner beschäftigt"

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import ScannerKit
 @testable import Scanr
@@ -80,17 +81,60 @@ final class FakeTransport: USBTransport, @unchecked Sendable {
     }
 }
 
+/// Canon-Verbindung, die auf jede Abfrage die nächste vorbereitete Antwort gibt.
+/// Jede Abfrage kostet `cost` auf der falschen Uhr.
+final class FakeCanonConnection: ScannerConnection, PhotoScanner, @unchecked Sendable {
+    enum Reply { case idle, button, error(ScannerError) }
+
+    private let lock = NSLock()
+    private var replies: [Reply]
+    private var count = 0
+    let clock: FakeClock
+    let cost: Duration
+
+    init(_ replies: [Reply], clock: FakeClock, cost: Duration = .milliseconds(100)) {
+        self.replies = replies
+        self.clock = clock
+        self.cost = cost
+    }
+
+    var model: ScannerModel { .canoScan9000FMarkII }
+    var polls: Int { lock.withLock { count } }
+
+    func poll() async throws -> PollResult {
+        let reply: Reply = lock.withLock {
+            count += 1
+            return replies.isEmpty ? .idle : replies.removeFirst()
+        }
+        clock.advance(cost)
+        switch reply {
+        case .idle: return PollResult(coverOpen: false, scanButtonDown: false)
+        case .button: return PollResult(coverOpen: false, scanButtonDown: true)
+        case .error(let e): throw e
+        }
+    }
+
+    func scan(_ area: PixmaScanArea, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
+        throw ScannerError.protocolViolation("Attrappe scannt nicht")
+    }
+}
+
 /// Öffnet nacheinander die vorbereiteten Ergebnisse, danach immer das letzte.
 final class FakeOpener: @unchecked Sendable {
     private let lock = NSLock()
-    private var results: [Result<FakeTransport, ScannerError>]
+    private var results: [Result<any ScannerConnection, ScannerError>]
     private var count = 0
 
-    init(_ results: [Result<FakeTransport, ScannerError>]) { self.results = results }
+    /// iX500-Verbindungen über falsche Transporte.
+    convenience init(_ results: [Result<FakeTransport, ScannerError>]) {
+        self.init(connections: results.map { $0.map { FujitsuConnection(transport: $0) } })
+    }
+
+    init(connections: [Result<any ScannerConnection, ScannerError>]) { results = connections }
 
     var calls: Int { lock.withLock { count } }
 
-    func open() throws -> any USBTransport {
+    func open() throws -> any ScannerConnection {
         let r = lock.withLock {
             count += 1
             return results.count > 1 ? results.removeFirst() : results[0]
@@ -104,17 +148,24 @@ final class FakeOpener: @unchecked Sendable {
 final class FakeJobs: @unchecked Sendable {
     private let lock = NSLock()
     private var started: [ScanProfile] = []
+    private var startedPhotos: [PhotoProfile] = []
     private var startedDirs: [URL] = []
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private var released = false
     var hold = false
     var result = ScanResult(files: [], pages: 0, error: nil)
     var cancelledResult = ScanResult(files: [], pages: 0, error: nil, cancelled: true)
+    var photoResult = PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: nil, cancelled: false)
     var pagesToReport = 0
     /// Nach den Seiten die Texterkennung melden.
     var reportRecognizing = false
 
+    /// Profile der Dokumentaufträge (iX500).
     var profiles: [ScanProfile] { lock.withLock { started } }
+    /// Profile der Fotoaufträge (CanoScan).
+    var photoProfiles: [PhotoProfile] { lock.withLock { startedPhotos } }
+    /// Alle Aufträge, gleich welcher Art.
+    var count: Int { lock.withLock { started.count + startedPhotos.count } }
     var dirs: [URL] { lock.withLock { startedDirs } }
 
     func release() {
@@ -126,9 +177,15 @@ final class FakeJobs: @unchecked Sendable {
         conts.forEach { $0.resume() }
     }
 
-    func run(_ transport: any USBTransport, _ profile: ScanProfile, _ namer: FileNamer, _ dir: URL,
-             _ progress: @escaping @Sendable (ScanProgress) -> Void) async -> ScanResult {
-        lock.withLock { started.append(profile); startedDirs.append(dir) }
+    /// Entscheidet wie die App nach dem Modell der Verbindung.
+    func run(_ connection: any ScannerConnection, _ profile: ScanProfile, _ photoProfile: PhotoProfile,
+             _ namer: FileNamer, _ dir: URL,
+             _ progress: @escaping @Sendable (ScanProgress) -> Void) async -> JobResult {
+        let photos = connection.model == .canoScan9000FMarkII
+        lock.withLock {
+            if photos { startedPhotos.append(photoProfile) } else { started.append(profile) }
+            startedDirs.append(dir)
+        }
         for n in stride(from: 1, through: pagesToReport, by: 1) { progress(.scanned(pages: n)) }
         if reportRecognizing { progress(.recognizing(page: 1, of: max(1, pagesToReport))) }
         if hold {
@@ -144,9 +201,13 @@ final class FakeJobs: @unchecked Sendable {
             } onCancel: {
                 self.release()
             }
-            if Task.isCancelled { return cancelledResult }
+            if Task.isCancelled {
+                return photos
+                    ? .photos(PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: nil, cancelled: true))
+                    : .documents(cancelledResult)
+            }
         }
-        return result
+        return photos ? .photos(photoResult) : .documents(result)
     }
 }
 
@@ -184,7 +245,7 @@ struct Rig {
             clock: clock,
             notifier: notifier,
             open: { try opener.open() },
-            runJob: { try? await Task.sleep(for: .zero); return await jobs.run($0, $1, $2, $3, $4) })
+            runJob: { try? await Task.sleep(for: .zero); return await jobs.run($0, $1, $2, $3, $4, $5) })
         environment.logFailure = { detail in failureLog.withLock { $0.append(detail) } }
         return ScannerController(environment: environment)
     }

@@ -136,4 +136,60 @@ struct ResultMessageTests {
         let n = ResultMessage(ScanResult(files: [], pages: 0, error: .output(.destinationExists)))
         #expect(n.body == "Kein freier Dateiname, nichts gespeichert")
     }
+
+    // MARK: Fotos vom Glas
+
+    @Test func photoMessages() {
+        let three = ResultMessage(PhotoResult(files: [a, b, a, b], photos: 3, fallbackWholeScan: false,
+                                              error: nil, cancelled: false))
+        #expect(three == ResultMessage(title: "Scan gespeichert", body: "3 Fotos gespeichert", files: [a, b, a, b]))
+
+        let one = ResultMessage(PhotoResult(files: [a, b], photos: 1, fallbackWholeScan: false, error: nil, cancelled: false))
+        #expect(one.title == "Scan gespeichert")
+        #expect(one.body == "1 Foto gespeichert")
+
+        let whole = ResultMessage(PhotoResult(files: [a, b], photos: 0, fallbackWholeScan: true, error: nil, cancelled: false))
+        #expect(whole.title == "Scan gespeichert")
+        #expect(whole.body == "Kein Foto erkannt, ganzer Scan gespeichert")
+    }
+
+    @Test func photoScannerErrorSavesNothing() {
+        let m = ResultMessage(PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: .disconnected, cancelled: false))
+        #expect(m == ResultMessage(title: "Scan fehlgeschlagen", body: "Scanner getrennt, nichts gespeichert", files: []))
+    }
+
+    @Test func photoTransferErrorIsShort() {
+        let m = ResultMessage(PhotoResult(files: [], photos: 0, fallbackWholeScan: false,
+                                          error: .protocolViolation("x"), cancelled: false))
+        #expect(m.body == "Übertragungsfehler, nichts gespeichert")
+    }
+
+    @Test func photoWriteFailures() {
+        let none = ResultMessage(PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: nil,
+                                             outputError: .cannotCreateFile, cancelled: false))
+        #expect(none.title == "Scan fehlgeschlagen")
+        #expect(none.body == "Datei nicht schreibbar (Schreibrechte oder freien Platz prüfen), nichts gespeichert")
+
+        let some = ResultMessage(PhotoResult(files: [a, b], photos: 2, fallbackWholeScan: false, error: nil,
+                                             outputError: .cannotCreateFile, cancelled: false))
+        #expect(some.title == "Scan unvollständig")
+        #expect(some.body == "Datei nicht schreibbar (Schreibrechte oder freien Platz prüfen). 2 Fotos gespeichert")
+        #expect(some.files == [a, b])
+
+        let whole = ResultMessage(PhotoResult(files: [a], photos: 0, fallbackWholeScan: true, error: nil,
+                                              outputError: .encodingFailed, cancelled: false))
+        #expect(whole.title == "Scan unvollständig")
+        #expect(whole.body == "Bild ließ sich nicht kodieren. Kein Foto erkannt, ganzer Scan gespeichert")
+    }
+
+    @Test func photoCancelled() {
+        let nothing = ResultMessage(PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: nil, cancelled: true))
+        #expect(nothing == ResultMessage(title: "Scan abgebrochen", body: "Abgebrochen, nichts gespeichert", files: []))
+
+        let two = ResultMessage(PhotoResult(files: [a, b], photos: 2, fallbackWholeScan: false, error: nil, cancelled: true))
+        #expect(two.body == "Abgebrochen, 2 Fotos gespeichert")
+
+        let whole = ResultMessage(PhotoResult(files: [a], photos: 0, fallbackWholeScan: true, error: nil, cancelled: true))
+        #expect(whole.body == "Abgebrochen, ganzer Scan gespeichert")
+    }
 }

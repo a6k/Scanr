@@ -170,12 +170,13 @@ struct ScannerControllerTests {
         #expect(c.state == .failed("Übertragungsfehler, bitte erneut versuchen"))
     }
 
-    @Test func scanSnapHomeHoldingTheDeviceIsReported() async {
+    @Test func otherAppHoldingTheDeviceIsReported() async {
         let rig = Rig { _ in FakeOpener([.failure(.deviceHeldByOtherProcess)]) }
         let c = rig.controller()
 
         #expect(await c.step() == .poll(after: .seconds(5)))
-        #expect(c.state == .heldByScanSnapHome)
+        #expect(c.state == .heldByOtherApp)
+        #expect(c.state.text == "Von einem anderen Programm belegt")
     }
 
     @Test func idleControllerSendsOnlyHardwareStatus() async {
@@ -372,5 +373,99 @@ struct ScannerControllerTests {
             String(describing: ScannerError.protocolViolation("B")),
             String(describing: ScannerError.protocolViolation("B")),
         ])
+    }
+
+    // MARK: CanoScan
+
+    @Test func canonButtonStartsPhotoJob() async {
+        let rig = Rig { clock in FakeOpener(connections: [.success(FakeCanonConnection([.button], clock: clock))]) }
+        let profile = PhotoProfile(dpi: 1200, jpegQuality: 0.7, rotation: .left90)
+        rig.defaults.set(try! JSONEncoder().encode(profile), forKey: "photoProfile")
+        let c = rig.controller()
+
+        _ = await c.step()
+        #expect(c.model == .canoScan9000FMarkII)
+        await c.scanTask?.value
+
+        #expect(rig.jobs.photoProfiles == [profile])
+        #expect(rig.jobs.profiles.isEmpty)
+    }
+
+    @Test func photoProfileIsSavedAsJSON() throws {
+        let rig = Rig { _ in FakeOpener([.failure(.notFound)]) }
+        let c = rig.controller()
+        #expect(c.photoProfile == .start)
+
+        c.photoProfile.rotation = .upsideDown
+
+        let data = try #require(rig.defaults.data(forKey: "photoProfile"))
+        #expect(try JSONDecoder().decode(PhotoProfile.self, from: data).rotation == .upsideDown)
+        #expect(rig.controller().photoProfile.rotation == .upsideDown)
+    }
+
+    @Test func buttonDuringScanIsIgnored() async {
+        let rig = Rig { clock in
+            FakeOpener(connections: [.success(FakeCanonConnection([.button, .button, .idle, .idle], clock: clock))])
+        }
+        rig.jobs.hold = true
+        let c = rig.controller()
+
+        _ = await c.step()
+        #expect(c.isScanning)
+        _ = await c.step()   // zweiter Tastendruck während des Auftrags
+        rig.jobs.release()
+        await c.scanTask?.value
+        _ = await c.step()
+        await c.scanTask?.value
+
+        #expect(rig.jobs.count == 1)
+    }
+
+    @Test func deviceSwapReconnectsToNewModel() async {
+        let rig = Rig { clock in
+            FakeOpener(connections: [
+                .success(FujitsuConnection(transport: FakeTransport([.error(.disconnected)], clock: clock))),
+                .success(FakeCanonConnection([], clock: clock)),
+            ])
+        }
+        let c = rig.controller()
+
+        _ = await c.step()
+        #expect(c.state == .disconnected)
+        #expect(c.model == nil)
+        _ = await c.step()
+
+        #expect(c.model == .canoScan9000FMarkII)
+        #expect(c.state == .ready)
+        #expect(rig.opener.calls == 2)
+    }
+
+    @Test func canonDisconnectDuringPhotoJobLeadsToReconnect() async {
+        let rig = Rig { clock in
+            FakeOpener(connections: [.success(FakeCanonConnection([.button], clock: clock)), .failure(.notFound)])
+        }
+        rig.jobs.photoResult = PhotoResult(files: [], photos: 0, fallbackWholeScan: false, error: .disconnected,
+                                           cancelled: false)
+        let c = rig.controller()
+
+        _ = await c.step()
+        await c.scanTask?.value
+        #expect(c.state == .disconnected)
+        #expect(c.model == nil)
+        #expect(await c.step() == .waitForDevice)
+        #expect(rig.opener.calls == 2)
+    }
+
+    @Test func finishedPhotoJobPostsTheCount() async {
+        let rig = Rig { clock in FakeOpener(connections: [.success(FakeCanonConnection([.button], clock: clock))]) }
+        let files = (1...4).map { URL(fileURLWithPath: "/tmp/foto \($0).jpg") }
+        rig.jobs.photoResult = PhotoResult(files: files, photos: 3, fallbackWholeScan: false, error: nil, cancelled: false)
+        let c = rig.controller()
+
+        _ = await c.step()
+        await c.scanTask?.value
+
+        #expect(rig.notifier.posted == [ResultMessage(title: "Scan gespeichert", body: "3 Fotos gespeichert", files: files)])
+        #expect(c.state == .ready)
     }
 }

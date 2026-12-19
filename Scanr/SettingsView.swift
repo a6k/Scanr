@@ -307,6 +307,10 @@ private struct ProfileSettings: View {
                 // noch ins alte Profil, bevor die neue erscheint.
                 .id(profile.id)
             }
+            PhotoProfileSection(profile: Binding(
+                get: { controller.photoProfile },
+                set: { controller.photoProfile = $0 }
+            ))
         }
         .formStyle(.grouped)
         .confirmationDialog(
@@ -371,6 +375,41 @@ private struct ProfileSection: View {
                 Button("Startwerte wiederherstellen", action: restore)
                     .disabled(atStart)
             }
+        }
+    }
+}
+
+/// Fotos vom Glas: das einzige Profil des CanoScan. Ordner und Namensmuster gelten gemeinsam.
+private struct PhotoProfileSection: View {
+    @Binding var profile: PhotoProfile
+
+    var body: some View {
+        Section("Fotos vom Glas (CanoScan)") {
+            Picker("Auflösung", selection: $profile.dpi) {
+                ForEach(PhotoProfile.allowedDPI, id: \.self) { Text("\($0) dpi").tag($0) }
+            }
+            LabeledContent("JPEG-Qualität") {
+                HStack {
+                    Slider(value: $profile.jpegQuality, in: 0.1...1, step: 0.05)
+                    Text(profile.jpegQuality, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit()
+                        .frame(width: 44, alignment: .trailing)
+                }
+            }
+            Picker("Drehung", selection: $profile.rotation) {
+                ForEach(PhotoRotation.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+        }
+    }
+}
+
+extension PhotoRotation {
+    var label: String {
+        switch self {
+        case .none: "Keine"
+        case .left90: "90° nach links"
+        case .right90: "90° nach rechts"
+        case .upsideDown: "180°"
         }
     }
 }

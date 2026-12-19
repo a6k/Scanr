@@ -21,6 +21,9 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     private var readCount = 0
     private var interruptCount = 0
     private var isHolding = false
+    private var interruptGate = false
+    private var isHoldingInterrupt = false
+    private var writeHook: (@Sendable ([UInt8]) -> Void)?
     private var log: [Event] = []
 
     /// Schreiben und Lesen in der Reihenfolge, in der sie geschahen.
@@ -35,6 +38,21 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
 
     /// Wahr, solange ein `holdUntilCancelled` auf den Abbruch wartet.
     var holding: Bool { lock.withLock { isHolding } }
+
+    /// Solange gesetzt, wartet jedes `readInterrupt`, wie eine Abfrage, die gerade am Gerät läuft.
+    var holdInterrupts: Bool {
+        get { lock.withLock { interruptGate } }
+        set { lock.withLock { interruptGate = newValue } }
+    }
+    /// Wahr, solange ein `readInterrupt` wegen `holdInterrupts` wartet.
+    var holdingInterrupt: Bool { lock.withLock { isHoldingInterrupt } }
+
+    /// Wird nach jedem Schreiben mit den Bytes aufgerufen, etwa um mitten im Scan ein
+    /// Interrupt-Paket einzureihen.
+    var onWrite: (@Sendable ([UInt8]) -> Void)? {
+        get { lock.withLock { writeHook } }
+        set { lock.withLock { writeHook = newValue } }
+    }
 
     /// Alle geschriebenen Pakete in Reihenfolge.
     var writes: [[UInt8]] { lock.withLock { written } }
@@ -57,7 +75,8 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     func enqueueInterrupt(_ packet: [UInt8]?) { lock.withLock { interrupts.append(packet) } }
 
     func write(_ bytes: [UInt8], timeout: Duration) async throws {
-        lock.withLock { written.append(bytes); log.append(.write(bytes)) }
+        let hook = lock.withLock { written.append(bytes); log.append(.write(bytes)); return writeHook }
+        hook?(bytes)
     }
 
     func read(maxLength: Int, timeout: Duration) async throws -> [UInt8] {
@@ -79,7 +98,12 @@ final class FakePixmaTransport: PixmaTransport, @unchecked Sendable {
     }
 
     func readInterrupt(timeout: Duration) async throws -> [UInt8]? {
-        lock.withLock {
+        if holdInterrupts {
+            lock.withLock { isHoldingInterrupt = true }
+            while holdInterrupts { try? await Task.sleep(for: .milliseconds(2)) }
+            lock.withLock { isHoldingInterrupt = false }
+        }
+        return lock.withLock {
             interruptCount += 1
             return interrupts.isEmpty ? nil : interrupts.removeFirst()
         }

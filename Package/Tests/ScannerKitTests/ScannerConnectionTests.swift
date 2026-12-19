@@ -100,7 +100,7 @@ final class ScannerConnectionTests: XCTestCase {
         // StartJob wartet auf eine Antwort, die erst beim Abbruch ausbleibt.
         fake.enqueue(.holdUntilCancelled)
         let session = PixmaScanSession(transport: fake, sleep: { _ in })
-        let connection = PixmaConnection(transport: fake, session: session)
+        let connection = PixmaConnection(transport: fake, session: session, claimTimeout: .milliseconds(50))
         let scan = Task { try await connection.scan(.fullGlass(dpi: 75), progress: { _ in }) }
         while !fake.holding { try await Task.sleep(for: .milliseconds(2)) }
 
@@ -118,9 +118,61 @@ final class ScannerConnectionTests: XCTestCase {
 
         scan.cancel()
         _ = try? await scan.value
-        // Nach dem Scan liest die Abfrage wieder das Interrupt-Paket.
+        // Ein Tastendruck während des Scans wird am Ende verworfen, auch nach Abbruch; er
+        // startet keinen zweiten Scan.
         let after = try await connection.poll()
-        XCTAssertEqual(after, PollResult(coverOpen: false, scanButtonDown: true))
+        XCTAssertEqual(after, PollResult(coverOpen: false, scanButtonDown: false))
+        // Ein Druck nach dem Scan zählt wieder.
+        fake.enqueueInterrupt(try fixture("canon-autoscan"))
+        let later = try await connection.poll()
+        XCTAssertEqual(later, PollResult(coverOpen: false, scanButtonDown: true))
+    }
+
+    /// Ein Scan aus dem Menü fällt oft in eine laufende Abfrage (100 ms von 500 ms). Er wartet,
+    /// bis sie fertig ist, statt sofort „belegt“ zu melden.
+    func testPixmaScanStartedDuringPollWaitsAndRuns() async throws {
+        let fake = FakePixmaTransport()
+        fake.enqueue(.holdUntilCancelled)
+        let connection = PixmaConnection(transport: fake, session: PixmaScanSession(transport: fake, sleep: { _ in }))
+        fake.holdInterrupts = true
+        let poll = Task { try await connection.poll() }
+        while !fake.holdingInterrupt { try await Task.sleep(for: .milliseconds(2)) }
+
+        let scan = Task { try await connection.scan(.fullGlass(dpi: 75), progress: { _ in }) }
+        try await Task.sleep(for: .milliseconds(50))
+        fake.holdInterrupts = false
+        _ = try await poll.value
+
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !fake.holding, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertTrue(fake.holding, "Der Scan hat nach der Abfrage nicht begonnen")
+        scan.cancel()
+        do {
+            _ = try await scan.value
+        } catch {
+            XCTAssertNotEqual(error as? ScannerError, .busy)
+        }
+    }
+
+    /// Endet die Abfrage nicht innerhalb der Wartezeit, meldet der Scan „belegt“ und schreibt nichts.
+    func testPixmaScanIsBusyWhenPollDoesNotEnd() async throws {
+        let fake = FakePixmaTransport()
+        let connection = PixmaConnection(
+            transport: fake, session: PixmaScanSession(transport: fake, sleep: { _ in }),
+            claimTimeout: .milliseconds(50))
+        fake.holdInterrupts = true
+        let poll = Task { try await connection.poll() }
+        while !fake.holdingInterrupt { try await Task.sleep(for: .milliseconds(2)) }
+
+        do {
+            _ = try await connection.scan(.fullGlass(dpi: 75), progress: { _ in })
+            XCTFail("busy erwartet")
+        } catch {
+            XCTAssertEqual(error as? ScannerError, .busy)
+        }
+        XCTAssertEqual(fake.writes, [])
+        fake.holdInterrupts = false
+        _ = try await poll.value
     }
 
     // MARK: Öffnen

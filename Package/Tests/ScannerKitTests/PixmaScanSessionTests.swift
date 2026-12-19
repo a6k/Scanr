@@ -116,6 +116,27 @@ final class PixmaScanSessionTests: XCTestCase {
         XCTAssertEqual(image.height, 2)
     }
 
+    /// Ein Tastendruck während eines Scans bleibt im Gerät stehen. Die Verbindung verwirft ihn am
+    /// Ende, damit die erste Abfrage danach keinen zweiten Scan startet.
+    func testButtonPressDuringScanIsDiscardedAtEnd() async throws {
+        let fake = FakePixmaTransport()
+        enqueueWarmup(fake)
+        enqueueImageAndEnd(fake)
+        var autoScan = [UInt8](repeating: 0, count: 32)
+        autoScan[1] = 0x10
+        let packet = autoScan
+        // Der Druck kommt an, nachdem der Scan die Interrupts zu Beginn schon geleert hat.
+        fake.onWrite = { bytes in
+            if String(decoding: bytes, as: UTF8.self).contains("EndJob") { fake.enqueueInterrupt(packet) }
+        }
+        let connection = PixmaConnection(transport: fake, session: PixmaScanSession(transport: fake, sleep: { _ in }))
+
+        _ = try await connection.scan(area) { _ in }
+
+        let next = try await connection.poll()
+        XCTAssertEqual(next, PollResult(coverOpen: false, scanButtonDown: false))
+    }
+
     func testStartSessionBusyRetries() async throws {
         let fake = FakePixmaTransport()
         let sleeps = SleepRecorder()

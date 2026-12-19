@@ -63,8 +63,10 @@ public struct FujitsuConnection: ScannerConnection {
 /// laufen, gesichert über `inUse`. Die Sitzung wird nur angefasst, solange `inUse` gesetzt ist;
 /// darauf beruht `@unchecked Sendable`.
 /// - Eine Abfrage, während ein Scan oder eine andere Abfrage läuft, liest nichts und meldet
-///   Leerlauf (keine Taste). Das Paket bleibt im Gerät und wird nicht verschluckt.
-/// - Ein Scan, während schon etwas läuft, endet mit `ScannerError.busy`.
+///   Leerlauf (keine Taste). Läuft eine andere Abfrage, bleibt das Paket für die nächste im Gerät;
+///   ein Druck während eines Scans wird am Ende des Scans verworfen.
+/// - Ein Scan, während eine Abfrage läuft, wartet auf deren Ende (höchstens `claimTimeout`).
+///   Ist das Gerät dann noch belegt, etwa durch einen anderen Scan, endet er mit `ScannerError.busy`.
 public final class PixmaConnection: ScannerConnection, PhotoScanner, @unchecked Sendable {
     /// Wartezeit einer Abfrage auf ein Interrupt-Paket.
     static let pollTimeout: Duration = .milliseconds(100)
@@ -72,6 +74,8 @@ public final class PixmaConnection: ScannerConnection, PhotoScanner, @unchecked 
     public let transport: any PixmaTransport
     private let session: PixmaScanSession
     private let inUse = Mutex(false)
+    /// Längste Wartezeit eines Scans auf eine laufende Abfrage.
+    private let claimTimeout: Duration
 
     public var model: ScannerModel { .canoScan9000FMarkII }
 
@@ -80,9 +84,10 @@ public final class PixmaConnection: ScannerConnection, PhotoScanner, @unchecked 
     }
 
     /// `session` muss denselben Transport benutzen; Tests reichen eine Sitzung ohne echtes Warten.
-    init(transport: any PixmaTransport, session: PixmaScanSession) {
+    init(transport: any PixmaTransport, session: PixmaScanSession, claimTimeout: Duration = .seconds(2)) {
         self.transport = transport
         self.session = session
+        self.claimTimeout = claimTimeout
     }
 
     private func claim() -> Bool {
@@ -113,10 +118,41 @@ public final class PixmaConnection: ScannerConnection, PhotoScanner, @unchecked 
         return PollResult(coverOpen: false, scanButtonDown: autoScan)
     }
 
+    /// Wartet bis `claimTimeout` auf eine laufende Abfrage (sie endet nach spätestens 100 ms),
+    /// bricht bei Abbruch der Aufgabe ab. Am Ende jedes Scans, auch nach Fehler oder Abbruch,
+    /// werden wartende Tastendrücke verworfen: ein Druck während des Scans soll nach dem Scan
+    /// keinen zweiten starten.
     public func scan(_ area: PixmaScanArea, progress: @escaping @Sendable (Double) -> Void) async throws -> CGImage {
-        guard claim() else { throw ScannerError.busy }
+        try await claimWaiting()
         defer { release() }
-        return try await session.scan(area, progress: progress)
+        do {
+            let image = try await session.scan(area, progress: progress)
+            await discardButtonPresses()
+            return image
+        } catch {
+            await discardButtonPresses()
+            throw error
+        }
+    }
+
+    private func claimWaiting() async throws {
+        let deadline = ContinuousClock.now + claimTimeout
+        while !claim() {
+            guard ContinuousClock.now < deadline else { throw ScannerError.busy }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Leert den Interrupt-Endpunkt in einer eigenen Aufgabe, damit das auch nach einem Abbruch
+    /// geschieht (in der abgebrochenen Aufgabe lieferte der Transport sofort `nil`). Höchstens
+    /// 16 Pakete, Fehler beenden das Leeren.
+    private func discardButtonPresses() async {
+        let transport = self.transport
+        await Task {
+            for _ in 0..<16 {
+                guard (try? await transport.readInterrupt(timeout: .zero)) != nil else { return }
+            }
+        }.value
     }
 }
 

@@ -32,7 +32,7 @@ xcodebuild test -project Scanr.xcodeproj -scheme Scanr -destination 'platform=ma
 
 ## Jede neue Version
 
-Ansage vom 2026-12-19. Zu jeder veröffentlichten Version gehört ein Eintrag in der
+Ansage vom 2026-12-19. Ablauf mit Befehlen: Vault `02 Projekte/Apps/Scanr/Veröffentlichen.md`. Zu jeder veröffentlichten Version gehört ein Eintrag in der
 Versionshistorie auf comodin.com, ohne dass der Entwickler daran erinnern muss:
 
 1. Im Repo `Webseiten/comodin.com` in `src/data/scanr-historie.json` den Eintrag anlegen

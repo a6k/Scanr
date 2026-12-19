@@ -11,6 +11,11 @@ struct PixmaButtonTests {
 
     @Test func autoScanIsTarget1() throws {
         #expect(try PixmaButton.isAutoScan(packet(byte1: 0x10)))
+        // Echtes Paket vom Gerät: 32 Byte, Byte 1 ist 0x10.
+        let url = try #require(Bundle.module.url(forResource: "canon-autoscan", withExtension: "bin", subdirectory: "Fixtures"))
+        let real = [UInt8](try Data(contentsOf: url))
+        #expect(real.count == 32)
+        #expect(try PixmaButton.isAutoScan(real))
     }
 
     @Test func otherTargetIsNotAutoScan() throws {
